@@ -1,7 +1,8 @@
 ---
 Title: Carte — Remédiation photo_sort (audit)
 Label: wayfinder:map
-Status: open
+Status: closed
+Closed: 2026-12-20
 ---
 
 ## Destination
@@ -14,7 +15,7 @@ Un plan de remédiation de photo_sort validé : les décisions de correction des
 - **Audit de référence** : [audit.md](audit.md) — findings `C1`–`C8` (critiques) et `M1`–`M10` (moyens).
 - **Skills à consulter** : `codebase-audit`, `codebase-design`, `tdd`, `diagnosing-bugs`, `domain-modeling`.
 - **Préférences** : artefacts et échanges en français ; conserver PyQt6 et Python ≥ 3.10 ; pas de réécriture complète ; tracker local sous `.scratch/`.
-- **Défauts adoptés (overrideables)** : cette carte produit des **décisions**, pas du code ; priorité aux critiques puis aux moyens ; v1.0.x = corrections critiques + tests, v2 = architecture/UX/packaging. La carte est recâblée à la première correction de l'utilisateur.
+- **Défauts adoptés (overrideables)** : cette carte produit des **décisions**, pas du code ; priorité aux critiques puis aux moyens ; v1.0.x = corrections critiques + tests, v2 = architecture/UX/packaging. Les tickets 08 et 09 ont été résolus avec les défauts recommandés (questionnaire sans réponse dans le délai). La carte est recâblée à la première correction de l'utilisateur.
 
 ## Decisions so far
 
@@ -26,15 +27,16 @@ Un plan de remédiation de photo_sort validé : les décisions de correction des
 - [Parcours des fichiers : ordre déterministe, fichiers AppleDouble, élagage du trash](issues/10-parcours-fichiers.md) : tri stable par chemin ; exclusion `._*`, fichiers et dossiers cachés ; trash élagué pendant le walk ; erreurs de permission ignorées avec log.
 - [UX et internationalisation : interface française, drag & drop, dernier dossier, aperçu](issues/11-ux-i18n.md) : interface en anglais ; drag & drop de dossier ; dernier dossier via `QSettings` ; retour arrière dans les doublons ; raccourcis + focus visible pour tous les boutons.
 - [Packaging, CI et documentation](issues/12-packaging-ci-doc.md) : `pyproject.toml` + bornes + `requires-python >= 3.10` ; GitHub Actions pytest sur Python 3.12 ; README réécrit ; `logging` fichier + console ; licence MIT.
+- [Recherche : affichage Qt6 des images (orientation EXIF, HEIC, décodage redimensionné)](issues/02-recherche-affichage-qt.md) : faisable sans nouvelle dépendance ; `QImageReader` autoTransform + scaledSize pour JPEG/TIFF, fallback Pillow pour PNG/WebP orientés et HEIC (via pillow-heif, `.copy()` obligatoire, ~1 s/12 MP) ; helper unique `load_pixmap` ; dimensions post-transformation.
+- [Recherche : algorithmes de regroupement de hashes performants et transitifs](issues/03-recherche-doublons-performance.md) : MIH + DSU (seuil ≤ 8) → 0,14 s à 10k / ~1 s à 50k ; repli NumPy/BLAS au-delà ; cache SQLite (`path`, `mtime_ns`, `size`, `hash` + `meta(algo)`) ; seuil configurable 0–10 (défaut 5).
+- [Affichage des images : orientation, HEIC, chargement redimensionné et asynchrone](issues/08-affichage-images.md) : helper unique `load_pixmap` (QImageReader + fallback Pillow) ; HEIC dans un worker ; chargement asynchrone + jeton + cache LRU ; dimensions post-transformation ; « Failed to load » + `errorString()` ; debounce du resize.
+- [Détection des doublons : groupes transitifs, UI par groupe et performance](issues/09-doublons-groupes.md) : MIH + DSU (seuil ≤ 8) avec repli NumPy/BLAS ; vue par groupe (garder le meilleur / tout / supprimer le reste) ; gardien = plus grande résolution puis taille ; seuil configurable 0–10 (défaut 5) ; cache SQLite `~/.cache/photo_sort/hashes.sqlite3`.
 
 ## Not yet specified
 
-- Découpage en lots de livraison (v1.0.x vs v2) — dépend du cadrage.
 - Migration des noms de fichiers existants et compatibilité avec les dossiers déjà normalisés.
-- Politique de cache des hashes (emplacement, invalidation).
 - Refonte visuelle, thème et accessibilité.
 - Distribution (binaire PyInstaller ?).
-- Support RAW et vidéo (probablement hors scope).
 
 ## Out of scope
 
@@ -42,3 +44,28 @@ Un plan de remédiation de photo_sort validé : les décisions de correction des
 - Refonte complète de l'interface ou changement de framework UI.
 - Fonctionnalités IA (tri sémantique, reconnaissance de visages).
 - Synchronisation cloud / mobile.
+
+## Clôture
+
+Carte fermée le 2026-12-20 : les 12 tickets sont résolus, la frontière est vide. La destination (plan de remédiation validé) est atteinte ; **fermer n'est pas corriger** — aucun code de `photo_sort.py` n'a été modifié, les findings `C1`–`C8` et `M1`–`M10` restent présents jusqu'à l'implémentation.
+
+### Proof
+
+| Commande | Résultat |
+|---|---|
+| `ls .scratch/photo-sort/issues/*.md \| wc -l` | 12 tickets |
+| `grep -L '^Status: resolved' .scratch/photo-sort/issues/*.md \| wc -l` | 0 ticket non résolu |
+| `grep -h '^Status:' .scratch/photo-sort/issues/*.md \| sort \| uniq -c` | 12 `Status: resolved` |
+| `grep -c '^- \[' .scratch/photo-sort/map.md` | 12 décisions dans Decisions so far |
+
+### Left open, on purpose
+
+- **Migration des noms de fichiers existants** — gelée, pas résolue : dépend d'une décision produit sur la compatibilité des dossiers déjà normalisés.
+- **Refonte visuelle, thème et accessibilité** — gelée : hors du périmètre de la remédiation (le ticket 11 couvre seulement les raccourcis et le focus visible).
+- **Distribution (binaire PyInstaller ?)** — gelée : décision de packaging à prendre après la v1.0.x.
+
+### Known defects, not fixed
+
+- Tous les findings de l'audit (`C1`–`C8`, `M1`–`M10`) restent dans `photo_sort.py` : cette carte a produit des décisions, pas des correctifs.
+- Les décisions des tickets 08 et 09 reposent sur des défauts adoptés faute de réponse au questionnaire ; à valider avant implémentation.
+- La recherche 03 recommande `numpy` (déjà dépendance transitive d'`imagehash`) pour le repli BLAS ; la dépendance directe n'est pas encore ajoutée au packaging.

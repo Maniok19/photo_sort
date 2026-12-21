@@ -292,6 +292,10 @@ class Toast(QFrame):
         if self._callback:
             self._callback()
 
+    def stop(self) -> None:
+        self._timer.stop()
+        self.setVisible(False)
+
     def _hide(self):
         self.setVisible(False)
 

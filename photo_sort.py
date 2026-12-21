@@ -1585,6 +1585,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         self.grid.shutdown()
         self.dup.shutdown()
+        self.toast.stop()
         for worker in (self.scan_w, self.mig_w, self.exp_w, self.dup.w,
                        self.norm.w, self.norm.undo_w):
             if worker is not None and worker.isRunning():

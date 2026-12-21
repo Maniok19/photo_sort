@@ -78,7 +78,7 @@ Carte fermée le 2026-12-21 : les 14 tickets sont résolus, la frontière est vi
 
 ## Implémentation (post-clôture)
 
-Implémentée dans le commit `d8b3068` (« feat(v2): catalogue SQLite, grille virtualisée, culling, sidecar non destructif et interface française »).
+Implémentée dans le commit `d8b3068`, complétée par `29455f1` (décodage QImage hors thread UI) et `26bf07e` (slots faibles inter-threads + arrêt des timers avant destruction) (« feat(v2): catalogue SQLite, grille virtualisée, culling, sidecar non destructif et interface française »).
 
 ### Proof
 
@@ -88,6 +88,7 @@ Implémentée dans le commit `d8b3068` (« feat(v2): catalogue SQLite, grille vi
 | `python -c "import photo_sort, catalog, sidecar, i18n, theme, ui_common, ui_grid, ui_culling"` | imports OK |
 | Smoke offscreen (scan 6 photos, grille, culling, captures) | OK, captures `home.png`, `grid.png`, `culling.png` |
 | `git log --oneline -1` | `d8b3068` |
+| CI GitHub Actions (run `50868777808`, commit `26bf07e`) | success |
 
 ### Left open, on purpose
 

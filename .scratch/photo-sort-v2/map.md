@@ -23,6 +23,9 @@ photo_sort v2 : application desktop française de tri de photos personnelles, av
 - [Design system et thème (tokens, clair/sombre, icônes, animations)](issues/05-design-system.md) : sombre par défaut + clair à bascule ; direction sombre élégant violet raffinée ; icônes SVG ; animations discrètes ; composants hiérarchisés ; contrastes AA.
 - [Interface française, aide raccourcis et accessibilité](issues/11-francais-accessibilite.md) : interface 100 % française (i18n centralisé, prêt EN) ; overlay `?` + infobulles ; navigation clavier + focus visible ; contraste AA ; taille de police réglable.
 - [Tests, CI, packaging et documentation v2](issues/14-tests-ci-packaging.md) : pytest + UI offscreen (≥ 50 tests) ; GitHub Actions pytest 3.12 ; `pyproject.toml` + extras ; README v2 + scénarios manuels.
+- [Recherche : format de sidecar non destructif (JSON vs XMP)](issues/02-recherche-sidecar.md) : sidecar JSON `photo.jpg.photo_sort.json` canonique ; XMP en import/export optionnel M6 ; écriture atomique + fsync ; migration `$` idempotente ; 10k lectures 0,2 s, écriture 0,78 s sans fsync.
+- [Recherche : catalogue SQLite local et cache de vignettes](issues/03-recherche-catalogue-sqlite.md) : schéma v1 (photos, notes, tags, sessions, history, trash, thumbnails) + migrations `user_version` ; scan incrémental 32–41 ms à 10k ; requêtes < 2 ms avec index composites ; vignettes 256 WebP q80 (~8,8 Ko) + 512 à la demande, LRU 512 Mo.
+- [Recherche : grille de vignettes virtualisée en PyQt6](issues/04-recherche-grille-qt.md) : `QListView` IconMode + `QAbstractListModel` + `QStyledItemDelegate`, tri/filtre Python, `QThreadPool(3)` + `QRunnable`, `QImageReader.setScaledSize` (6,5 ms/image), `uniformItemSizes` + `sizeHint` constant, squelette 23 tests dans le scratch.
 
 ## Not yet specified
 

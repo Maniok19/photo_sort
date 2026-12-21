@@ -1,48 +1,35 @@
 #!/usr/bin/env python3
-"""
-photo_sort — A modern photo sorting application.
-
-Modes:
-  1. Duplicate Deleter — Find and remove duplicate/similar photos
-  2. Name Normaliser   — Flatten & rename photos to YYYY_MM_DD_ID
-  3. Photo Ranker      — Rate photos 1-5 ($) with keyboard shortcuts
-"""
+"""photo_sort v2 — tri de photos personnel, non destructif et local."""
 from __future__ import annotations
 
 import logging
-import os
-import queue
 import sys
-from collections import OrderedDict
+from datetime import datetime, timedelta
 from pathlib import Path
 
-from PIL import Image, ImageOps
-from PyQt6.QtCore import QSettings, QSize, Qt, QThread, QTimer, pyqtSignal
-from PyQt6.QtGui import (
-    QColor,
-    QFont,
-    QImage,
-    QImageIOHandler,
-    QImageReader,
-    QKeySequence,
-    QPixmap,
-    QShortcut,
-)
+from PyQt6.QtCore import QDateTime, QSettings, Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtGui import QFont, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QButtonGroup,
+    QCheckBox,
+    QComboBox,
+    QDateTimeEdit,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
+    QFormLayout,
     QFrame,
-    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QRadioButton,
     QSpinBox,
     QStackedWidget,
     QTableWidget,
@@ -51,37 +38,17 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+import catalog
 import core as pc
+import i18n
+import theme
+import ui_common
+import ui_culling
+import ui_grid
 
 log = logging.getLogger(__name__)
 
-# ═══════════════════════════════════════════════════════════════
-#  CONFIGURATION
-# ═══════════════════════════════════════════════════════════════
-TRASH_DIR = pc.TRASH_DIR
-DUP_THRESHOLD = pc.DUP_THRESHOLD
 
-# ═══════════════════════════════════════════════════════════════
-#  THEME
-# ═══════════════════════════════════════════════════════════════
-C_BG = "#0B0B14"
-C_BG2 = "#14141F"
-C_CARD = "#1A1A2E"
-C_CARD_HOV = "#22223A"
-C_ACCENT = "#7C5CFF"
-C_ACCENT_L = "#9D7FFF"
-C_ACCENT_D = "#5A3FD6"
-C_TEXT = "#E8E8F0"
-C_MUTED = "#8A8AA0"
-C_DANGER = "#FF4D6D"
-C_DANGER_D = "#C73650"
-C_SUCCESS = "#4ADE80"
-C_WARNING = "#FBBF24"
-C_BORDER = "#2A2A40"
-
-# ═══════════════════════════════════════════════════════════════
-#  LOGGING
-# ═══════════════════════════════════════════════════════════════
 def setup_logging() -> None:
     log_dir = Path.home() / ".cache" / "photo_sort"
     try:
@@ -100,230 +67,14 @@ def setup_logging() -> None:
 
 
 # ═══════════════════════════════════════════════════════════════
-#  GLOBAL STYLESHEET
-# ═══════════════════════════════════════════════════════════════
-STYLE = f"""
-* {{
-    font-family: 'Segoe UI', 'SF Pro Display', 'Helvetica Neue', Arial;
-}}
-QMainWindow, QWidget {{
-    background-color: {C_BG};
-    color: {C_TEXT};
-}}
-QLabel {{ background: transparent; }}
-
-QPushButton {{
-    background-color: {C_CARD};
-    color: {C_TEXT};
-    border: 1px solid {C_BORDER};
-    border-radius: 10px;
-    padding: 10px 20px;
-    font-size: 14px;
-    font-weight: 500;
-}}
-QPushButton:hover {{
-    background-color: {C_CARD_HOV};
-    border-color: {C_ACCENT};
-}}
-QPushButton:pressed {{
-    background-color: {C_ACCENT_D};
-}}
-QPushButton:focus {{
-    border: 2px solid {C_ACCENT_L};
-}}
-QPushButton#primary {{
-    background-color: {C_ACCENT};
-    color: #FFFFFF;
-    border: none;
-    font-weight: 600;
-}}
-QPushButton#primary:hover  {{ background-color: {C_ACCENT_L}; }}
-QPushButton#primary:pressed {{ background-color: {C_ACCENT_D}; }}
-
-QPushButton#danger {{
-    background-color: {C_DANGER};
-    color: #FFFFFF;
-    border: none;
-    font-weight: 600;
-}}
-QPushButton#danger:hover  {{ background-color: {C_DANGER_D}; }}
-
-QPushButton#ghost {{
-    background-color: transparent;
-    border: 1px solid {C_BORDER};
-}}
-QPushButton#ghost:hover {{
-    background-color: {C_CARD};
-    border-color: {C_ACCENT};
-}}
-
-QProgressBar {{
-    background-color: {C_CARD};
-    border: none;
-    border-radius: 4px;
-    max-height: 8px;
-}}
-QProgressBar::chunk {{
-    background-color: {C_ACCENT};
-    border-radius: 4px;
-}}
-
-QTableWidget {{
-    background-color: {C_CARD};
-    color: {C_TEXT};
-    gridline-color: {C_BORDER};
-    border: 1px solid {C_BORDER};
-    border-radius: 8px;
-}}
-QHeaderView::section {{
-    background-color: {C_BG2};
-    color: {C_MUTED};
-    border: none;
-    padding: 6px;
-}}
-QSpinBox {{
-    background-color: {C_CARD};
-    color: {C_TEXT};
-    border: 1px solid {C_BORDER};
-    border-radius: 6px;
-    padding: 4px 8px;
-}}
-"""
-
-
-# ═══════════════════════════════════════════════════════════════
-#  IMAGE LOADING (QImageReader + Pillow fallback)
-# ═══════════════════════════════════════════════════════════════
-_SWAP_AXES = {
-    QImageIOHandler.Transformation.TransformationRotate90,
-    QImageIOHandler.Transformation.TransformationRotate270,
-    QImageIOHandler.Transformation.TransformationFlipAndRotate90,
-    QImageIOHandler.Transformation.TransformationMirrorAndRotate90,
-}
-
-
-def _pil_to_pixmap(im: Image.Image, box_w: int, box_h: int):
-    try:
-        im = ImageOps.exif_transpose(im)
-        im.thumbnail((box_w, box_h), Image.Resampling.LANCZOS)
-        has_alpha = im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info
-        im = im.convert("RGBA" if has_alpha else "RGB")
-        w, h = im.size
-        raw = im.tobytes("raw", "RGBA" if has_alpha else "RGB")
-        fmt = (
-            QImage.Format.Format_RGBA8888
-            if has_alpha
-            else QImage.Format.Format_RGB888
-        )
-        bpl = w * (4 if has_alpha else 3)
-        q = QImage(raw, w, h, bpl, fmt).copy()
-        if q.isNull():
-            return None, None, "decode failed"
-        return QPixmap.fromImage(q), (w, h), ""
-    except Exception as exc:  # pragma: no cover - corrupt files
-        return None, None, str(exc)
-
-
-def load_pixmap_sync(path, box_w: int, box_h: int):
-    """Load a scaled, EXIF-oriented pixmap. Returns (pixmap, dims, error)."""
-    path = Path(path)
-    if not path.exists():
-        return None, None, "File not found"
-    box_w = max(1, int(box_w))
-    box_h = max(1, int(box_h))
-    ext = path.suffix.lower()
-    if ext in (".heic", ".heif"):
-        if not pc.HEIC_SUPPORTED:
-            return None, None, "HEIC unsupported (pillow-heif missing)"
-        try:
-            with Image.open(path) as im:
-                return _pil_to_pixmap(im, box_w, box_h)
-        except Exception as exc:
-            return None, None, str(exc)
-    if ext in (".png", ".webp"):
-        try:
-            with Image.open(path) as im:
-                orient = im.getexif().get(274, 1)
-                if orient not in (None, 1):
-                    return _pil_to_pixmap(im, box_w, box_h)
-        except Exception:
-            pass
-    reader = QImageReader(str(path))
-    reader.setAutoTransform(True)
-    if not reader.canRead():
-        return None, None, reader.errorString() or "Unsupported image format"
-    w, h = reader.size().width(), reader.size().height()
-    if w > 0 and h > 0:
-        swap = reader.transformation() in _SWAP_AXES
-        bw, bh = (box_h, box_w) if swap else (box_w, box_h)
-        scale = min(bw / w, bh / h)
-        if scale < 1.0:
-            reader.setScaledSize(
-                QSize(max(1, round(w * scale)), max(1, round(h * scale)))
-            )
-    img = reader.read()
-    if img.isNull():
-        return None, None, reader.errorString() or "Failed to load"
-    return QPixmap.fromImage(img), (img.width(), img.height()), ""
-
-
-class ImageLoader(QThread):
-    """Background image loader with a small LRU cache and generation tokens."""
-
-    loaded = pyqtSignal(int, str, object, object, str)
-
-    def __init__(self, max_cache: int = 8):
-        super().__init__()
-        self._queue: queue.Queue = queue.Queue()
-        self._cache: OrderedDict = OrderedDict()
-        self._max_cache = max_cache
-        self._stop = False
-
-    def request(self, path, box_w: int, box_h: int, generation: int) -> None:
-        self._queue.put((str(path), int(box_w), int(box_h), int(generation)))
-
-    def stop(self) -> None:
-        self._stop = True
-        self._queue.put(None)
-
-    def run(self) -> None:  # pragma: no cover - exercised via UI smoke tests
-        while not self._stop:
-            item = self._queue.get()
-            if item is None:
-                break
-            path, bw, bh, gen = item
-            if self._stop:
-                break
-            try:
-                mtime = os.stat(path).st_mtime_ns
-            except OSError:
-                mtime = 0
-            key = (path, mtime, bw, bh)
-            cached = self._cache.get(key)
-            if cached is not None:
-                self._cache.move_to_end(key)
-                pm, dims, err = cached
-                self.loaded.emit(gen, path, pm, dims, err)
-                continue
-            pm, dims, err = load_pixmap_sync(path, bw, bh)
-            if pm is not None:
-                self._cache[key] = (pm, dims, err)
-                if len(self._cache) > self._max_cache:
-                    self._cache.popitem(last=False)
-            self.loaded.emit(gen, path, pm, dims, err)
-
-
-# ═══════════════════════════════════════════════════════════════
-#  WORKER THREADS
+#  WORKERS
 # ═══════════════════════════════════════════════════════════════
 class DupWorker(QThread):
-    """Detect duplicate / similar photos via perceptual hashing."""
-
     progress = pyqtSignal(int, int)
-    done = pyqtSignal(list, int, int)  # groups, errors, total photos
+    done = pyqtSignal(list, int, int)
     error = pyqtSignal(str)
 
-    def __init__(self, folder, threshold: int = DUP_THRESHOLD):
+    def __init__(self, folder, threshold: int = pc.DUP_THRESHOLD):
         super().__init__()
         self.folder = folder
         self.threshold = threshold
@@ -335,8 +86,7 @@ class DupWorker(QThread):
             total = len(photos)
             try:
                 cache = pc.HashCache()
-            except Exception as exc:  # cache is optional
-                log.warning("Hash cache unavailable: %s", exc)
+            except Exception:
                 cache = None
             entries, errors = pc.collect_hashes(
                 photos,
@@ -352,8 +102,7 @@ class DupWorker(QThread):
             )
             groups = [
                 [entries[i].path for i in group]
-                for group in groups_idx
-                if len(group) > 1
+                for group in groups_idx if len(group) > 1
             ]
             self.done.emit(groups, errors, total)
         except Exception as exc:
@@ -365,11 +114,9 @@ class DupWorker(QThread):
 
 
 class NormWorker(QThread):
-    """Plan or apply the flatten/rename normalisation."""
-
     progress = pyqtSignal(int, int)
     planned = pyqtSignal(object)
-    done = pyqtSignal(int, int)  # moved, errors
+    done = pyqtSignal(int, int)
     error = pyqtSignal(str)
 
     def __init__(self, folder, plan=None):
@@ -419,215 +166,297 @@ class UndoWorker(QThread):
 
 
 # ═══════════════════════════════════════════════════════════════
-#  CUSTOM WIDGETS
+#  DIALOGS
 # ═══════════════════════════════════════════════════════════════
-class ModeButton(QPushButton):
-    """Sidebar mode-selection button with icon, title and subtitle."""
-
-    def __init__(self, icon: str, title: str, subtitle: str):
-        super().__init__()
-        self.setFixedHeight(72)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self._active = False
-
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(16, 10, 16, 10)
-        lay.setSpacing(14)
-
-        self.ic = QLabel(icon)
-        self.ic.setFixedSize(44, 44)
-        self.ic.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lay.addWidget(self.ic)
-
-        tw = QWidget()
-        tl = QVBoxLayout(tw)
-        tl.setContentsMargins(0, 0, 0, 0)
-        tl.setSpacing(2)
-        self.t1 = QLabel(title)
-        self.t1.setStyleSheet("font-size: 15px; font-weight: 700;")
-        self.t2 = QLabel(subtitle)
-        self.t2.setStyleSheet("font-size: 12px;")
-        tl.addWidget(self.t1)
-        tl.addWidget(self.t2)
-        lay.addWidget(tw)
-        lay.addStretch()
-
-        self._refresh_style()
-
-    def set_active(self, active: bool):
-        self._active = active
-        self._refresh_style()
-
-    def _refresh_style(self):
-        if self._active:
-            self.setStyleSheet(
-                f"QPushButton {{ background-color: {C_ACCENT};"
-                f"  border: none; border-radius: 12px; }}"
-            )
-            self.ic.setStyleSheet(
-                "background: rgba(255,255,255,0.2);"
-                "border-radius: 10px; font-size: 22px;"
-            )
-            self.t1.setStyleSheet(
-                "font-size: 15px; font-weight: 700; color: #FFFFFF;"
-            )
-            self.t2.setStyleSheet(
-                "font-size: 12px; color: rgba(255,255,255,0.85);"
-            )
-        else:
-            self.setStyleSheet(
-                f"QPushButton {{ background-color: {C_CARD};"
-                f"  border: 1px solid {C_BORDER}; border-radius: 12px; }}"
-                f"QPushButton:hover {{ background-color: {C_CARD_HOV};"
-                f"  border-color: {C_ACCENT}; }}"
-            )
-            self.ic.setStyleSheet(
-                f"background-color: {C_ACCENT_D};"
-                f"border-radius: 10px; font-size: 22px;"
-            )
-            self.t1.setStyleSheet(
-                f"font-size: 15px; font-weight: 700; color: {C_TEXT};"
-            )
-            self.t2.setStyleSheet(
-                f"font-size: 12px; color: {C_MUTED};"
-            )
-
-
-class ImageCard(QFrame):
-    """A framed card that displays a single image with metadata."""
-
-    def __init__(self, title: str = ""):
-        super().__init__()
-        self.setStyleSheet(
-            f"QFrame {{ background-color: {C_CARD};"
-            f"  border-radius: 16px; border: 1px solid {C_BORDER}; }}"
-        )
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 14, 14, 14)
-        lay.setSpacing(10)
-
-        self.lbl = QLabel(title)
-        self.lbl.setStyleSheet(
-            f"font-size: 14px; font-weight: 700; color: {C_ACCENT_L};"
-        )
-        lay.addWidget(self.lbl)
-
-        self.img = QLabel()
-        self.img.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.img.setMinimumSize(300, 300)
-        self.img.setStyleSheet(
-            f"background-color: {C_BG}; border-radius: 12px;"
-        )
-        lay.addWidget(self.img, 1)
-
-        self.info = QLabel("")
-        self.info.setStyleSheet(f"font-size: 12px; color: {C_MUTED};")
-        self.info.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.info.setWordWrap(True)
-        lay.addWidget(self.info)
-
-        shadow = QGraphicsDropShadowEffect()
-        shadow.setBlurRadius(25)
-        shadow.setColor(QColor(0, 0, 0, 80))
-        shadow.setOffset(0, 3)
-        self.setGraphicsEffect(shadow)
-
-    def show_loading(self, path: Path) -> None:
-        self.img.setPixmap(QPixmap())
-        self.img.setText("Loading…")
-        self.info.setText(path.name)
-
-    def set_result(self, pm, dims, err: str, path: Path) -> None:
-        if pm is None:
-            self.img.setPixmap(QPixmap())
-            self.img.setText("Failed to load")
-            self.info.setText(f"{path.name}  |  {err}" if err else path.name)
-            return
-        self.img.setText("")
-        self.img.setPixmap(pm)
-        w, h = dims or (0, 0)
-        try:
-            mb = path.stat().st_size / (1024 * 1024)
-        except OSError:
-            mb = 0.0
-        self.info.setText(f"{w}\u00d7{h}  |  {mb:.1f} MB  |  {path.name}")
-
-    def clear(self):
-        self.img.clear()
-        self.img.setText("")
-        self.info.setText("")
-
-
-# ═══════════════════════════════════════════════════════════════
-#  PAGES
-# ═══════════════════════════════════════════════════════════════
-class WelcomePage(QWidget):
-    def __init__(self):
-        super().__init__()
-        lay = QVBoxLayout(self)
-        lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lay.setSpacing(24)
-
-        ic = QLabel("\U0001F5C2\uFE0F")
-        ic.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        ic.setStyleSheet("font-size: 72px;")
-        lay.addWidget(ic)
-
-        t = QLabel("photo_sort")
-        t.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        t.setStyleSheet(
-            f"font-size: 36px; font-weight: 800; color: {C_ACCENT_L};"
-        )
-        lay.addWidget(t)
-
-        s = QLabel("Select a folder and choose a mode to begin")
-        s.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        s.setStyleSheet(f"font-size: 16px; color: {C_MUTED};")
-        lay.addWidget(s)
-
-
 class NormPreviewDialog(QDialog):
-    """Mandatory dry-run preview of the normalisation plan."""
-
     def __init__(self, plan, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Normalisation preview")
-        self.resize(900, 600)
+        self.setWindowTitle(i18n.t("norm.preview_title"))
+        self.resize(980, 640)
+        self._plan = list(plan)
         lay = QVBoxLayout(self)
         changes = [e for e in plan if not e.already_named]
         skipped = len(plan) - len(changes)
-        lay.addWidget(
-            QLabel(
-                f"{len(changes)} file(s) will be moved/renamed; "
-                f"{skipped} already normalised."
-            )
+        dates = [e.date for e in plan]
+        conflicts = sum(
+            1 for e in changes
+            if e.dest.exists() or Path(str(e.dest) + ".photo_sort.json").exists()
         )
-        table = QTableWidget(len(changes), 2)
-        table.setHorizontalHeaderLabels(["Current path", "New path"])
-        table.horizontalHeader().setSectionResizeMode(
-            QHeaderView.ResizeMode.Stretch
-        )
-        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        emptied = 0
+        folders = {e.src.parent for e in changes if e.src.parent != e.src.parents[0]}
+        for folder in folders:
+            if folder.exists() and all(
+                p in {e.src for e in changes} for p in folder.iterdir()
+            ):
+                emptied += 1
+        lay.addWidget(QLabel(i18n.t("norm.preview_summary", changes=len(changes), skipped=skipped)))
+        if dates:
+            lay.addWidget(QLabel(i18n.t(
+                "norm.preview_dates",
+                min=min(dates).strftime("%Y-%m-%d"),
+                max=max(dates).strftime("%Y-%m-%d"),
+            )))
+        info = []
+        if conflicts:
+            info.append(i18n.t("norm.preview_conflicts", count=conflicts))
+        if emptied:
+            info.append(i18n.t("norm.preview_emptied", count=emptied))
+        if info:
+            lbl = QLabel(" · ".join(info))
+            lbl.setObjectName("muted")
+            lay.addWidget(lbl)
+        self.table = QTableWidget(len(changes), 3)
+        self.table.setHorizontalHeaderLabels([
+            i18n.t("norm.preview_exclude"),
+            i18n.t("norm.preview_old"),
+            i18n.t("norm.preview_new"),
+        ])
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         for row, entry in enumerate(changes):
-            table.setItem(row, 0, QTableWidgetItem(str(entry.src)))
-            table.setItem(row, 1, QTableWidgetItem(str(entry.dest)))
-        lay.addWidget(table, 1)
+            check = QTableWidgetItem("")
+            check.setFlags(check.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            check.setCheckState(Qt.CheckState.Checked)
+            self.table.setItem(row, 0, check)
+            self.table.setItem(row, 1, QTableWidgetItem(str(entry.src)))
+            self.table.setItem(row, 2, QTableWidgetItem(str(entry.dest)))
+        lay.addWidget(self.table, 1)
         buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok
-            | QDialogButtonBox.StandardButton.Cancel
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
         ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
-        ok.setText("Apply")
+        ok.setText(i18n.t("common.apply"))
         ok.setEnabled(bool(changes))
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         lay.addWidget(buttons)
 
+    def selected_plan(self):
+        changes = [e for e in self._plan if not e.already_named]
+        selected = []
+        for row, entry in enumerate(changes):
+            item = self.table.item(row, 0)
+            if item is not None and item.checkState() == Qt.CheckState.Checked:
+                selected.append(entry)
+        return selected
+
+
+class DateDialog(QDialog):
+    def __init__(self, photo_ids, cat: catalog.Catalog, parent=None):
+        super().__init__(parent)
+        self.photo_ids = list(photo_ids)
+        self.cat = cat
+        self.setWindowTitle(i18n.t("dates.title"))
+        lay = QVBoxLayout(self)
+        form = QFormLayout()
+        first = cat.get_photo(self.photo_ids[0]) if self.photo_ids else None
+        base = datetime.now()
+        if first and first.taken_at:
+            try:
+                base = datetime.strptime(first.taken_at, "%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                pass
+        self.dt = QDateTimeEdit(QDateTime(base))
+        self.dt.setDisplayFormat("yyyy-MM-dd HH:mm:ss")
+        self.dt.setCalendarPopup(True)
+        form.addRow(i18n.t("dates.photo"), self.dt)
+        self.offset = QSpinBox()
+        self.offset.setRange(-72, 72)
+        self.offset.setSuffix(" h")
+        form.addRow(i18n.t("dates.offset"), self.offset)
+        lay.addLayout(form)
+        hint = QLabel(i18n.t("dates.hint"))
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(i18n.t("dates.apply"))
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+    def apply_dates(self) -> int:
+        base = self.dt.dateTime().toPyDateTime()
+        base = base + timedelta(hours=self.offset.value())
+        date_str = base.strftime("%Y-%m-%dT%H:%M:%S")
+        session = self.cat.begin_session("dates")
+        count = 0
+        for pid in self.photo_ids:
+            if self.cat.set_date(pid, date_str, "manual", session_id=session):
+                count += 1
+        self.cat.end_session(session)
+        return count
+
+
+class TagDialog(QDialog):
+    def __init__(self, photo_ids, cat: catalog.Catalog, parent=None):
+        super().__init__(parent)
+        self.photo_ids = list(photo_ids)
+        self.cat = cat
+        self.setWindowTitle(i18n.t("grid.tag"))
+        lay = QVBoxLayout(self)
+        self.edit = QLineEdit()
+        self.edit.setPlaceholderText("tag1, tag2, tag3")
+        lay.addWidget(QLabel(i18n.t("common.tags")))
+        lay.addWidget(self.edit)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+    def apply_tags(self) -> int:
+        tags = [t.strip() for t in self.edit.text().split(",") if t.strip()]
+        session = self.cat.begin_session("tags")
+        count = 0
+        for pid in self.photo_ids:
+            if self.cat.set_tags(pid, tags, session_id=session):
+                count += 1
+        self.cat.end_session(session)
+        return count
+
+
+class ExportDialog(QDialog):
+    def __init__(self, count: int, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(i18n.t("export.title"))
+        self.resize(520, 380)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel(i18n.t("grid.count", count=count)))
+        self.csv_radio = QRadioButton(i18n.t("export.csv"))
+        self.folders_radio = QRadioButton(i18n.t("export.folders"))
+        self.csv_radio.setChecked(True)
+        group = QButtonGroup(self)
+        group.addButton(self.csv_radio)
+        group.addButton(self.folders_radio)
+        lay.addWidget(self.csv_radio)
+        lay.addWidget(self.folders_radio)
+        form = QFormLayout()
+        self.by_combo = QComboBox()
+        self.by_combo.addItem(i18n.t("export.by_rating"), "rating")
+        self.by_combo.addItem(i18n.t("export.by_date"), "date")
+        form.addRow(i18n.t("common.sort"), self.by_combo)
+        self.prefix_cb = QCheckBox(i18n.t("export.prefix"))
+        form.addRow("", self.prefix_cb)
+        self.move_cb = QCheckBox(i18n.t("export.move"))
+        form.addRow("", self.move_cb)
+        dest_row = QHBoxLayout()
+        self.dest_edit = QLineEdit()
+        browse = QPushButton(i18n.t("export.choose_dest"))
+        browse.clicked.connect(self._browse)
+        dest_row.addWidget(self.dest_edit, 1)
+        dest_row.addWidget(browse)
+        form.addRow(i18n.t("export.dest"), dest_row)
+        lay.addLayout(form)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(i18n.t("export.run"))
+        buttons.accepted.connect(self._accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+    def _browse(self):
+        d = QFileDialog.getExistingDirectory(self, i18n.t("export.dest"))
+        if d:
+            self.dest_edit.setText(d)
+
+    def _accept(self):
+        if not self.dest_edit.text().strip():
+            QMessageBox.warning(self, i18n.t("common.error"), i18n.t("export.need_dest"))
+            return
+        self.accept()
+
+    def options(self) -> dict:
+        return {
+            "mode": "csv" if self.csv_radio.isChecked() else "folders",
+            "by": self.by_combo.currentData(),
+            "prefix": self.prefix_cb.isChecked(),
+            "move": self.move_cb.isChecked(),
+            "dest": Path(self.dest_edit.text().strip()),
+        }
+
+
+# ═══════════════════════════════════════════════════════════════
+#  PAGES
+# ═══════════════════════════════════════════════════════════════
+class HomePage(QWidget):
+    step_requested = pyqtSignal(str)
+
+    def __init__(self):
+        super().__init__()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(32, 28, 32, 28)
+        lay.setSpacing(14)
+        title = QLabel(i18n.t("home.title"))
+        title.setObjectName("title")
+        lay.addWidget(title)
+        sub = QLabel(i18n.t("home.subtitle"))
+        sub.setObjectName("subtitle")
+        lay.addWidget(sub)
+        self.stats_lbl = QLabel("")
+        self.stats_lbl.setObjectName("badge")
+        lay.addWidget(self.stats_lbl, alignment=Qt.AlignmentFlag.AlignLeft)
+
+        steps = [
+            ("import", "folder", i18n.t("home.step_import"), i18n.t("home.step_import_desc")),
+            ("duplicates", "copy", i18n.t("home.step_duplicates"), i18n.t("home.step_duplicates_desc")),
+            ("dates", "calendar", i18n.t("home.step_dates"), i18n.t("home.step_dates_desc")),
+            ("normalise", "wand", i18n.t("home.step_normalise"), i18n.t("home.step_normalise_desc")),
+            ("rank", "grid", i18n.t("home.step_rank"), i18n.t("home.step_rank_desc")),
+            ("export", "export", i18n.t("home.step_export"), i18n.t("home.step_export_desc")),
+        ]
+        grid = QHBoxLayout()
+        grid.setSpacing(12)
+        for key, icon_name, title_text, desc in steps:
+            card = QFrame()
+            card.setStyleSheet(
+                "QFrame { background-color: #1A1A2E; border: 1px solid #2A2A40;"
+                " border-radius: 14px; }"
+                " QLabel { color: #E8E8F0; }"
+                " QLabel#muted { color: #A0A0B8; }"
+                " QPushButton#ghost { color: #E8E8F0; }"
+            )
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(14, 14, 14, 14)
+            cl.setSpacing(6)
+            ic = QLabel()
+            ic.setPixmap(theme.icon(icon_name, "#9D7FFF", 26).pixmap(26, 26))
+            cl.addWidget(ic)
+            t = QLabel(title_text)
+            t.setStyleSheet("font-weight: 700; font-size: 12pt;")
+            cl.addWidget(t)
+            d = QLabel(desc)
+            d.setObjectName("muted")
+            d.setWordWrap(True)
+            cl.addWidget(d)
+            cl.addStretch()
+            btn = QPushButton(i18n.t("home.open"))
+            btn.setObjectName("ghost")
+            btn.clicked.connect(lambda _, k=key: self.step_requested.emit(k))
+            cl.addWidget(btn)
+            grid.addWidget(card, 1)
+        lay.addLayout(grid, 1)
+        hint = QLabel(i18n.t("home.drop_hint"))
+        hint.setObjectName("muted")
+        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(hint)
+
+    def update_stats(self, stats: dict) -> None:
+        self.stats_lbl.setText(i18n.t(
+            "home.stats",
+            photos=stats.get("active", 0),
+            rated=stats.get("rated", 0),
+            trash=stats.get("trashed", 0),
+        ))
+
 
 class DupPage(QWidget):
-    """Duplicate Deleter — group view with keep/delete actions."""
-
     def __init__(self, mw: "MainWindow"):
         super().__init__()
         self.mw = mw
@@ -644,89 +473,63 @@ class DupPage(QWidget):
         self._shortcuts()
         self.mw.loader.loaded.connect(self._on_loaded)
 
-    # ── UI ────────────────────────────────────────────────────
     def _build(self):
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(32, 24, 32, 24)
-        lay.setSpacing(16)
-
+        lay.setContentsMargins(24, 18, 24, 18)
+        lay.setSpacing(12)
         h = QHBoxLayout()
-        hv = QVBoxLayout()
-        hv.setSpacing(4)
-        title = QLabel("Duplicate Deleter")
-        title.setStyleSheet("font-size: 26px; font-weight: 800;")
-        hv.addWidget(title)
-        self.sub = QLabel("Select this mode to start analysis")
-        self.sub.setStyleSheet(f"color: {C_MUTED}; font-size: 14px;")
-        hv.addWidget(self.sub)
-        h.addLayout(hv)
+        title = QLabel(i18n.t("dup.title"))
+        title.setObjectName("title")
+        h.addWidget(title)
+        self.sub = QLabel(i18n.t("dup.subtitle"))
+        self.sub.setObjectName("subtitle")
+        h.addWidget(self.sub)
         h.addStretch()
-
-        th_lbl = QLabel("Threshold")
-        th_lbl.setStyleSheet(f"color: {C_MUTED}; font-size: 12px;")
-        h.addWidget(th_lbl)
+        h.addWidget(QLabel(i18n.t("dup.threshold")))
         self.thresh = QSpinBox()
         self.thresh.setRange(0, pc.MAX_THRESHOLD)
-        self.thresh.setValue(
-            int(QSettings("photo_sort", "photo_sort").value(
-                "duplicates/threshold", DUP_THRESHOLD
-            ))
-        )
-        self.thresh.setToolTip("pHash Hamming-distance threshold (0–10)")
-        self.thresh.valueChanged.connect(
-            lambda v: QSettings("photo_sort", "photo_sort").setValue(
-                "duplicates/threshold", int(v)
-            )
-        )
+        self.thresh.setValue(int(QSettings("photo_sort", "photo_sort").value("duplicates/threshold", pc.DUP_THRESHOLD)))
+        self.thresh.valueChanged.connect(lambda v: QSettings("photo_sort", "photo_sort").setValue("duplicates/threshold", int(v)))
         h.addWidget(self.thresh)
-
         self.cnt = QLabel("")
-        self.cnt.setStyleSheet(
-            f"color: {C_MUTED}; font-size: 14px; font-weight: 600;"
-        )
+        self.cnt.setObjectName("badge")
         h.addWidget(self.cnt)
         lay.addLayout(h)
-
         self.prog = QProgressBar()
         self.prog.setVisible(False)
         lay.addWidget(self.prog)
-
         self.cmp = QWidget()
         cl = QHBoxLayout(self.cmp)
-        cl.setSpacing(16)
-        self.left = ImageCard("\u2605 BEST")
-        self.right = ImageCard("DUPLICATE")
+        cl.setSpacing(12)
+        self.left = ui_common.ImageCard("★ " + i18n.t("dup.best"))
+        self.right = ui_common.ImageCard(i18n.t("dup.duplicate"))
         cl.addWidget(self.left, 1)
         cl.addWidget(self.right, 1)
         lay.addWidget(self.cmp, 1)
-
         bl = QHBoxLayout()
-        bl.setSpacing(10)
-        self.b_prev = QPushButton("\u2191 Previous")
+        bl.setSpacing(8)
+        self.b_prev = QPushButton("↑ " + i18n.t("dup.previous"))
         self.b_prev.setObjectName("ghost")
-        self.b_kb = QPushButton("\u2713 Keep Best\n[K]")
+        self.b_kb = QPushButton("✓ " + i18n.t("dup.keep_best") + "\n[K]")
         self.b_kb.setObjectName("primary")
-        self.b_ka = QPushButton("Keep All\n[B]")
-        self.b_dr = QPushButton("Delete This \U0001F5D1\n[\u2192]")
+        self.b_ka = QPushButton(i18n.t("dup.keep_all") + "\n[B]")
+        self.b_dr = QPushButton(i18n.t("dup.delete_this") + "\n[→]")
         self.b_dr.setObjectName("danger")
-        self.b_dg = QPushButton("\U0001F5D1 Delete Group\n[D]")
+        self.b_dg = QPushButton(i18n.t("dup.delete_group") + "\n[D]")
         self.b_dg.setObjectName("danger")
         for b in (self.b_prev, self.b_kb, self.b_ka, self.b_dr, self.b_dg):
-            b.setFixedHeight(52)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setFixedHeight(50)
             b.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             bl.addWidget(b, 1)
         lay.addLayout(bl)
-
         self.b_prev.clicked.connect(self.prev)
         self.b_kb.clicked.connect(self.keep_best)
         self.b_ka.clicked.connect(self.keep_all)
         self.b_dr.clicked.connect(self.delete_right)
         self.b_dg.clicked.connect(self.delete_group)
-
         self.empty = QLabel("")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty.setStyleSheet(f"font-size: 20px; color: {C_MUTED};")
+        self.empty.setObjectName("subtitle")
         self.empty.setVisible(False)
         lay.addWidget(self.empty)
 
@@ -735,12 +538,9 @@ class DupPage(QWidget):
         QShortcut(QKeySequence(Qt.Key.Key_Left), self, activated=self.prev)
         QShortcut(QKeySequence(Qt.Key.Key_K), self, activated=self.keep_best)
         QShortcut(QKeySequence(Qt.Key.Key_B), self, activated=self.keep_all)
-        QShortcut(QKeySequence(Qt.Key.Key_Right), self,
-                  activated=self.delete_right)
-        QShortcut(QKeySequence(Qt.Key.Key_D), self,
-                  activated=self.delete_group)
+        QShortcut(QKeySequence(Qt.Key.Key_Right), self, activated=self.delete_right)
+        QShortcut(QKeySequence(Qt.Key.Key_D), self, activated=self.delete_group)
 
-    # ── logic ─────────────────────────────────────────────────
     def is_busy(self) -> bool:
         return self.w is not None and self.w.isRunning()
 
@@ -758,20 +558,17 @@ class DupPage(QWidget):
         self.cmp.setVisible(False)
         self.empty.setVisible(False)
         self.cnt.setText("")
-        self.sub.setText("Analyzing photos for duplicates...")
-
+        self.sub.setText(i18n.t("dup.analyzing"))
         self.w = DupWorker(folder, threshold=self.thresh.value())
-        self.w.progress.connect(
-            lambda c, t: self.prog.setValue(int(c / max(t, 1) * 100))
-        )
+        self.w.progress.connect(lambda c, t: self.prog.setValue(int(c / max(t, 1) * 100)))
         self.w.done.connect(self._done)
         self.w.error.connect(self._error)
         self.w.start()
 
     def _error(self, msg: str):
         self.prog.setVisible(False)
-        self.sub.setText(f"Analysis failed: {msg}")
-        self.empty.setText(f"Error: {msg}")
+        self.sub.setText(f"{i18n.t('common.error')} : {msg}")
+        self.empty.setText(msg)
         self.empty.setVisible(True)
 
     def _done(self, groups, errors: int, total: int):
@@ -784,21 +581,20 @@ class DupPage(QWidget):
         self.midx = 0
         if total == 0:
             self.cmp.setVisible(False)
-            self.empty.setText("No photos found.")
+            self.empty.setText(i18n.t("dup.no_photos"))
             self.empty.setVisible(True)
-            self.sub.setText("No photos found in this folder.")
             return
         if not groups:
             self.cmp.setVisible(False)
-            self.empty.setText("\u2713 No duplicates found!")
+            self.empty.setText("✓ " + i18n.t("dup.none"))
             self.empty.setVisible(True)
-            suffix = f" ({errors} unreadable)" if errors else ""
-            self.sub.setText(f"No duplicate photos detected{suffix}.")
+            suffix = i18n.t("dup.unreadable", count=errors) if errors else ""
+            self.sub.setText(i18n.t("dup.none") + suffix)
             return
         self.cmp.setVisible(True)
         self.empty.setVisible(False)
-        suffix = f" ({errors} unreadable)" if errors else ""
-        self.sub.setText(f"Found {len(groups)} duplicate group(s){suffix}")
+        suffix = i18n.t("dup.unreadable", count=errors) if errors else ""
+        self.sub.setText(i18n.t("dup.found", count=len(groups)) + suffix)
         self._show()
 
     def _existing_group(self) -> list[Path]:
@@ -822,17 +618,16 @@ class DupPage(QWidget):
             if self.midx >= len(others):
                 self.midx = 0
             self._current = (guardian, others[self.midx])
-            self.cnt.setText(
-                f"Group {self.gidx + 1}/{len(self.groups)} — "
-                f"{self.midx + 1}/{len(others)}"
-            )
+            self.cnt.setText(i18n.t(
+                "dup.group_counter", group=self.gidx + 1, groups=len(self.groups),
+                member=self.midx + 1, members=len(others),
+            ))
             self._request_images(guardian, others[self.midx])
             return
         self.cmp.setVisible(False)
-        self.empty.setText("\u2713 All duplicates reviewed!")
+        self.empty.setText("✓ " + i18n.t("dup.all_done"))
         self.empty.setVisible(True)
         self.cnt.setText("")
-        self.sub.setText("All groups processed.")
         self._current = None
 
     def _request_images(self, left: Path, right: Path):
@@ -861,12 +656,13 @@ class DupPage(QWidget):
     def _trash(self, paths):
         if not paths:
             return
-        trash = pc.ensure_trash(self.mw.current_folder)
-        for p in paths:
-            try:
-                pc.move_to_trash(p, trash)
-            except OSError as exc:
-                log.error("Trash failed %s: %s", p, exc)
+        count, session = self.mw.trash_paths(paths)
+        if count:
+            self.mw.show_toast(
+                i18n.t("toast.trashed", count=count),
+                i18n.t("toast.undo"),
+                lambda s=session: self.mw.undo_session(s),
+            )
 
     def _advance_group(self):
         self.gidx += 1
@@ -897,9 +693,7 @@ class DupPage(QWidget):
         _, right = self._current
         self._trash([right])
         if self.gidx < len(self.groups):
-            self.groups[self.gidx] = [
-                p for p in self.groups[self.gidx] if p != right
-            ]
+            self.groups[self.gidx] = [p for p in self.groups[self.gidx] if p != right]
         self._show()
 
     def delete_group(self):
@@ -937,14 +731,12 @@ class DupPage(QWidget):
         self.cmp.setVisible(False)
         self.empty.setVisible(False)
         self.cnt.setText("")
-        self.sub.setText("Select this mode to start analysis")
+        self.sub.setText(i18n.t("dup.subtitle"))
         self.left.clear()
         self.right.clear()
 
 
 class NormPage(QWidget):
-    """Name Normaliser — preview, apply, manifest and undo."""
-
     def __init__(self, mw: "MainWindow"):
         super().__init__()
         self.mw = mw
@@ -955,58 +747,37 @@ class NormPage(QWidget):
 
     def _build(self):
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(32, 24, 32, 24)
-        lay.setSpacing(20)
+        lay.setContentsMargins(32, 28, 32, 28)
+        lay.setSpacing(16)
         lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-        t = QLabel("Name Normaliser")
-        t.setStyleSheet("font-size: 28px; font-weight: 800;")
-        lay.addWidget(t)
-
-        desc = QLabel(
-            "This will:\n"
-            "  \u2022  Flatten all photos to the root folder level\n"
-            "  \u2022  Read EXIF metadata to find the oldest date\n"
-            "  \u2022  Rename every photo to  YYYY_MM_DD_ID\n"
-            "  \u2022  Show a preview before applying; an undo manifest is written"
-        )
-        desc.setStyleSheet(f"font-size: 15px; color: {C_MUTED};")
+        title = QLabel(i18n.t("norm.title"))
+        title.setObjectName("title")
+        lay.addWidget(title)
+        desc = QLabel(i18n.t("norm.desc"))
+        desc.setObjectName("subtitle")
         lay.addWidget(desc)
-
         row = QHBoxLayout()
         row.setSpacing(12)
-        self.btn = QPushButton("Preview & Normalise")
+        self.btn = QPushButton(i18n.t("norm.preview"))
         self.btn.setObjectName("primary")
-        self.btn.setFixedSize(260, 52)
-        self.btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.btn.setFixedSize(260, 50)
         self.btn.clicked.connect(self.start)
         row.addWidget(self.btn)
-
-        self.undo_btn = QPushButton("Undo Last")
+        self.undo_btn = QPushButton(i18n.t("norm.undo_last"))
         self.undo_btn.setObjectName("ghost")
-        self.undo_btn.setFixedSize(160, 52)
-        self.undo_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.undo_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.undo_btn.setFixedSize(180, 50)
         self.undo_btn.clicked.connect(self.undo)
         row.addWidget(self.undo_btn)
         row.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.addLayout(row)
-
         self.prog = QProgressBar()
         self.prog.setVisible(False)
-        self.prog.setFixedWidth(400)
+        self.prog.setFixedWidth(420)
         lay.addWidget(self.prog, alignment=Qt.AlignmentFlag.AlignCenter)
-
         self.st = QLabel("")
-        self.st.setStyleSheet(f"color: {C_MUTED}; font-size: 14px;")
-        self.st.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.st.setObjectName("muted")
         lay.addWidget(self.st)
-
         self.res = QLabel("")
-        self.res.setStyleSheet(
-            f"color: {C_SUCCESS}; font-size: 16px; font-weight: 600;"
-        )
         self.res.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.res.setWordWrap(True)
         lay.addWidget(self.res)
@@ -1024,7 +795,7 @@ class NormPage(QWidget):
         self.undo_btn.setEnabled(False)
         self.prog.setVisible(True)
         self.prog.setValue(0)
-        self.st.setText("Reading metadata...")
+        self.st.setText(i18n.t("norm.reading"))
         self.res.setText("")
         self.plan = None
         self.w = NormWorker(folder)
@@ -1040,36 +811,36 @@ class NormPage(QWidget):
         self.prog.setVisible(False)
         self.st.setText("")
         if not plan:
-            self.res.setText("No photos found.")
-            self.res.setStyleSheet(
-                f"color: {C_WARNING}; font-size: 16px; font-weight: 600;"
-            )
+            self.res.setText(i18n.t("norm.no_photos"))
             self.btn.setVisible(True)
             self.undo_btn.setEnabled(True)
             return
-        if all(entry.already_named for entry in plan):
-            self.res.setText("Nothing to change — everything is already normalised.")
-            self.res.setStyleSheet(
-                f"color: {C_WARNING}; font-size: 16px; font-weight: 600;"
-            )
+        if all(e.already_named for e in plan):
+            self.res.setText(i18n.t("norm.nothing"))
             self.btn.setVisible(True)
             self.undo_btn.setEnabled(True)
             return
         dialog = NormPreviewDialog(plan, self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
-            self.st.setText("Cancelled.")
+            self.st.setText(i18n.t("norm.cancelled"))
             self.btn.setVisible(True)
             self.undo_btn.setEnabled(True)
             return
-        self.plan = plan
+        selected = dialog.selected_plan()
+        if not selected:
+            self.st.setText(i18n.t("norm.cancelled"))
+            self.btn.setVisible(True)
+            self.undo_btn.setEnabled(True)
+            return
+        self.plan = selected
         self.btn.setVisible(False)
         self.prog.setVisible(True)
         self.prog.setValue(0)
-        self.st.setText("Applying...")
+        self.st.setText(i18n.t("norm.applying"))
         old = self.w
         if old is not None and old.isRunning():
             old.wait()
-        self.w = NormWorker(self.mw.current_folder, plan=plan)
+        self.w = NormWorker(self.mw.current_folder, plan=selected)
         self.w.progress.connect(self._prog)
         self.w.done.connect(self._done)
         self.w.error.connect(self._error)
@@ -1079,44 +850,33 @@ class NormPage(QWidget):
         self.prog.setVisible(False)
         self.st.setText("")
         self.btn.setVisible(True)
-        self.btn.setText("Preview & Normalise")
         self.undo_btn.setEnabled(True)
         if errors:
-            self.res.setText(
-                f"Normalised {moved} photo(s), {errors} failed."
-            )
-            self.res.setStyleSheet(
-                f"color: {C_WARNING}; font-size: 16px; font-weight: 600;"
-            )
+            self.res.setText(i18n.t("norm.done_errors", moved=moved, errors=errors))
         elif moved == 0:
-            self.res.setText("Nothing to change.")
-            self.res.setStyleSheet(
-                f"color: {C_WARNING}; font-size: 16px; font-weight: 600;"
-            )
+            self.res.setText(i18n.t("norm.nothing"))
         else:
-            self.res.setText(
-                f"\u2713 Successfully normalised {moved} photos!"
+            self.res.setText(i18n.t("norm.done", moved=moved))
+            self.mw.show_toast(
+                i18n.t("norm.done", moved=moved),
+                i18n.t("toast.undo"),
+                self.undo,
             )
-            self.res.setStyleSheet(
-                f"color: {C_SUCCESS}; font-size: 16px; font-weight: 600;"
-            )
+        self.mw.on_data_changed()
 
     def _error(self, msg: str):
         self.prog.setVisible(False)
         self.st.setText("")
         self.btn.setVisible(True)
         self.undo_btn.setEnabled(True)
-        self.res.setText(f"Error: {msg}")
-        self.res.setStyleSheet(
-            f"color: {C_DANGER}; font-size: 16px; font-weight: 600;"
-        )
+        self.res.setText(f"{i18n.t('common.error')} : {msg}")
 
     def undo(self):
         folder = self.mw.current_folder
         if not folder or self.is_busy():
             return
         self.undo_btn.setEnabled(False)
-        self.st.setText("Undoing last normalisation...")
+        self.st.setText(i18n.t("norm.applying"))
         self.undo_w = UndoWorker(folder)
         self.undo_w.done.connect(self._undo_done)
         self.undo_w.error.connect(self._error)
@@ -1126,15 +886,10 @@ class NormPage(QWidget):
         self.undo_btn.setEnabled(True)
         self.st.setText("")
         if errors:
-            self.res.setText(f"Restored {done} file(s), {errors} failed.")
-            self.res.setStyleSheet(
-                f"color: {C_WARNING}; font-size: 16px; font-weight: 600;"
-            )
+            self.res.setText(i18n.t("norm.undo_errors", count=done, errors=errors))
         else:
-            self.res.setText(f"\u2713 Restored {done} file(s).")
-            self.res.setStyleSheet(
-                f"color: {C_SUCCESS}; font-size: 16px; font-weight: 600;"
-            )
+            self.res.setText(i18n.t("norm.undo_done", count=done))
+        self.mw.on_data_changed()
 
     def reset(self):
         if self.w is not None and self.w.isRunning():
@@ -1147,230 +902,155 @@ class NormPage(QWidget):
         self.st.setText("")
         self.res.setText("")
         self.btn.setVisible(True)
-        self.btn.setText("Preview & Normalise")
         self.undo_btn.setEnabled(True)
 
 
-class RankPage(QWidget):
-    """Photo Ranker — rate photos 1-5 ($), 0 clears, arrows navigate."""
+class TrashPage(QWidget):
+    def __init__(self, mw: "MainWindow"):
+        super().__init__()
+        self.mw = mw
+        self._build()
+
+    def _build(self):
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 18, 24, 18)
+        lay.setSpacing(12)
+        header = QHBoxLayout()
+        title = QLabel(i18n.t("trash.title"))
+        title.setObjectName("title")
+        header.addWidget(title)
+        header.addStretch()
+        self.size_lbl = QLabel("")
+        self.size_lbl.setObjectName("badge")
+        header.addWidget(self.size_lbl)
+        lay.addLayout(header)
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels([
+            i18n.t("common.name"), i18n.t("trash.original"),
+            i18n.t("common.size"), i18n.t("trash.deleted_at"),
+        ])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        lay.addWidget(self.table, 1)
+        row = QHBoxLayout()
+        self.restore_btn = QPushButton(i18n.t("trash.restore"))
+        self.restore_btn.setObjectName("primary")
+        self.restore_btn.clicked.connect(self.restore_selected)
+        row.addWidget(self.restore_btn)
+        self.purge_btn = QPushButton(i18n.t("trash.purge"))
+        self.purge_btn.setObjectName("danger")
+        self.purge_btn.clicked.connect(self.purge)
+        row.addWidget(self.purge_btn)
+        refresh = QPushButton(i18n.t("grid.rescan"))
+        refresh.clicked.connect(self.refresh)
+        row.addWidget(refresh)
+        row.addStretch()
+        lay.addLayout(row)
+
+    def refresh(self):
+        rows = self.mw.catalog.list_trash()
+        self.table.setRowCount(len(rows))
+        total = 0
+        for i, row in enumerate(rows):
+            item = QTableWidgetItem(Path(row["original_path"]).name)
+            item.setData(Qt.ItemDataRole.UserRole, row["id"])
+            self.table.setItem(i, 0, item)
+            self.table.setItem(i, 1, QTableWidgetItem(row["original_path"]))
+            self.table.setItem(i, 2, QTableWidgetItem(f"{row['size_bytes'] / (1024*1024):.1f} Mo"))
+            self.table.setItem(i, 3, QTableWidgetItem(row["deleted_at"]))
+            total += row["size_bytes"]
+        self.size_lbl.setText(i18n.t("trash.size", size=f"{total / (1024*1024):.1f} Mo"))
+        self.restore_btn.setEnabled(bool(rows))
+        self.purge_btn.setEnabled(bool(rows))
+
+    def restore_selected(self):
+        row = self.table.currentRow()
+        if row < 0:
+            return
+        item = self.table.item(row, 0)
+        trash_id = item.data(Qt.ItemDataRole.UserRole)
+        if self.mw.catalog.restore_trash(int(trash_id)) is not None:
+            self.mw.show_toast(i18n.t("trash.restored"))
+        self.refresh()
+        self.mw.on_data_changed()
+
+    def purge(self):
+        reply = QMessageBox.question(
+            self, i18n.t("trash.purge"), i18n.t("trash.purge_confirm"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        count = self.mw.catalog.purge_trash()
+        self.mw.show_toast(i18n.t("toast.trashed", count=count))
+        self.refresh()
+        self.mw.on_data_changed()
+
+
+class SettingsPage(QWidget):
+    theme_changed = pyqtSignal(str)
+    font_size_changed = pyqtSignal(int)
+    threshold_changed = pyqtSignal(int)
+    migrate_requested = pyqtSignal()
+    export_requested = pyqtSignal()
 
     def __init__(self, mw: "MainWindow"):
         super().__init__()
         self.mw = mw
-        self.photos: list[Path] = []
-        self.idx = 0
-        self._gen = 0
-        self._current: Path | None = None
-        self._timer = QTimer(self)
-        self._timer.setSingleShot(True)
-        self._timer.timeout.connect(self._reload_current)
         self._build()
-        self._shortcuts()
-        self.mw.loader.loaded.connect(self._on_loaded)
 
     def _build(self):
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(32, 24, 32, 24)
+        lay.setContentsMargins(32, 28, 32, 28)
         lay.setSpacing(16)
-
-        h = QHBoxLayout()
-        hv = QVBoxLayout()
-        hv.setSpacing(4)
-        title = QLabel("Photo Ranker")
-        title.setStyleSheet("font-size: 26px; font-weight: 800;")
-        hv.addWidget(title)
-        self.sub = QLabel(
-            "Press  1-5  to rate   |   0 clear   |   \u2190 previous   |   \u2192 skip"
+        title = QLabel(i18n.t("settings.title"))
+        title.setObjectName("title")
+        lay.addWidget(title)
+        form = QFormLayout()
+        form.setSpacing(12)
+        self.theme_combo = QComboBox()
+        self.theme_combo.addItem(i18n.t("nav.theme_dark"), "dark")
+        self.theme_combo.addItem(i18n.t("nav.theme_light"), "light")
+        self.theme_combo.currentIndexChanged.connect(
+            lambda: self.theme_changed.emit(self.theme_combo.currentData())
         )
-        self.sub.setStyleSheet(f"color: {C_MUTED}; font-size: 14px;")
-        hv.addWidget(self.sub)
-        h.addLayout(hv)
-        h.addStretch()
+        form.addRow(i18n.t("settings.theme"), self.theme_combo)
+        self.font_spin = QSpinBox()
+        self.font_spin.setRange(8, 18)
+        self.font_spin.valueChanged.connect(self.font_size_changed.emit)
+        form.addRow(i18n.t("settings.font_size"), self.font_spin)
+        self.thresh_spin = QSpinBox()
+        self.thresh_spin.setRange(0, pc.MAX_THRESHOLD)
+        self.thresh_spin.valueChanged.connect(self.threshold_changed.emit)
+        form.addRow(i18n.t("settings.threshold"), self.thresh_spin)
+        form.addRow(i18n.t("settings.cache_dir"), QLabel(str(self.mw.catalog.db_path.parent)))
+        lay.addLayout(form)
+        row = QHBoxLayout()
+        self.migrate_btn = QPushButton(i18n.t("settings.migrate"))
+        self.migrate_btn.clicked.connect(self.migrate_requested.emit)
+        row.addWidget(self.migrate_btn)
+        self.export_btn = QPushButton(i18n.t("settings.export"))
+        self.export_btn.clicked.connect(self.export_requested.emit)
+        row.addWidget(self.export_btn)
+        row.addStretch()
+        lay.addLayout(row)
+        about = QLabel(i18n.t("settings.version"))
+        about.setObjectName("muted")
+        lay.addWidget(about)
+        lay.addStretch()
 
-        self.cnt = QLabel("")
-        self.cnt.setStyleSheet(
-            f"color: {C_MUTED}; font-size: 14px; font-weight: 600;"
-        )
-        h.addWidget(self.cnt)
-
-        self.cur_rating = QLabel("")
-        self.cur_rating.setStyleSheet(
-            f"color: {C_WARNING}; font-size: 16px; font-weight: 700;"
-        )
-        h.addWidget(self.cur_rating)
-        lay.addLayout(h)
-
-        self.img = QLabel()
-        self.img.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.img.setStyleSheet(
-            f"background-color: {C_CARD}; border-radius: 16px;"
-            f"  border: 1px solid {C_BORDER};"
-        )
-        lay.addWidget(self.img, 1)
-
-        self.info = QLabel("")
-        self.info.setStyleSheet(f"color: {C_MUTED}; font-size: 13px;")
-        self.info.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lay.addWidget(self.info)
-
-        rl = QHBoxLayout()
-        rl.setSpacing(10)
-        self.rbtns: list[QPushButton] = []
-        for i in range(1, 6):
-            b = QPushButton(f"{'$' * i}\n[{i}]")
-            b.setFixedHeight(56)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-            b.clicked.connect(lambda _, r=i: self.rate(r))
-            rl.addWidget(b)
-            self.rbtns.append(b)
-        lay.addLayout(rl)
-
-        nl = QHBoxLayout()
-        nl.setSpacing(10)
-        self.bprev = QPushButton("\u2190 Previous")
-        self.bprev.setObjectName("ghost")
-        self.bprev.setFixedHeight(44)
-        self.bprev.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.bprev.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.bprev.clicked.connect(self.prev)
-
-        self.bskip = QPushButton("Skip \u2192")
-        self.bskip.setObjectName("ghost")
-        self.bskip.setFixedHeight(44)
-        self.bskip.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.bskip.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.bskip.clicked.connect(self.next)
-
-        nl.addWidget(self.bprev)
-        nl.addStretch()
-        nl.addWidget(self.bskip)
-        lay.addLayout(nl)
-
-        self.empty = QLabel("")
-        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty.setStyleSheet(f"font-size: 20px; color: {C_MUTED};")
-        self.empty.setVisible(False)
-        lay.addWidget(self.empty)
-
-    def _shortcuts(self):
-        for i in range(1, 6):
-            QShortcut(QKeySequence(str(i)), self,
-                      activated=lambda r=i: self.rate(r))
-        QShortcut(QKeySequence("0"), self, activated=lambda: self.rate(0))
-        QShortcut(QKeySequence(Qt.Key.Key_Left), self, activated=self.prev)
-        QShortcut(QKeySequence(Qt.Key.Key_Right), self, activated=self.next)
-
-    def start(self):
-        folder = self.mw.current_folder
-        if not folder:
-            return
-        self.photos = pc.find_photos(folder)
-        self.idx = 0
-        self._current = None
-        self._gen += 1
-        if not self.photos:
-            self.img.setVisible(False)
-            self.empty.setText("No photos found.")
-            self.empty.setVisible(True)
-            self.cnt.setText("")
-            self.cur_rating.setText("")
-            self.info.setText("")
-            return
-        self.img.setVisible(True)
-        self.empty.setVisible(False)
-        self._show()
-
-    def _show(self):
-        while self.idx < len(self.photos) and not self.photos[self.idx].exists():
-            self.idx += 1
-
-        if self.idx >= len(self.photos) or self.idx < 0:
-            self.img.setVisible(False)
-            self.empty.setText("\u2713 All photos rated!")
-            self.empty.setVisible(True)
-            self.cnt.setText("")
-            self.cur_rating.setText("")
-            self.info.setText("")
-            self._current = None
-            self._gen += 1
-            return
-
-        self.img.setVisible(True)
-        self.empty.setVisible(False)
-        p = self.photos[self.idx]
-        self._current = p
-        self._gen += 1
-        gen = self._gen
-        self.img.setPixmap(QPixmap())
-        self.img.setText("Loading…")
-        self.info.setText(p.name)
-        self.cnt.setText(f"{self.idx + 1} / {len(self.photos)}")
-        rating = pc.get_rating(p)
-        self.cur_rating.setText(
-            f"Current: {'$' * rating}" if rating else "Not rated"
-        )
-        size = self.img.size()
-        self.mw.loader.request(
-            p, max(1, size.width()), max(1, size.height()), gen
-        )
-
-    def _on_loaded(self, gen: int, path: str, pm, dims, err: str):
-        if gen != self._gen or self._current is None:
-            return
-        if path != str(self._current):
-            return
-        if pm is None:
-            self.img.setPixmap(QPixmap())
-            self.img.setText("Failed to load")
-            self.info.setText(f"{self._current.name}  |  {err}")
-            return
-        self.img.setText("")
-        self.img.setPixmap(pm)
-        w, h = dims or (0, 0)
-        self.info.setText(f"{self._current.name}  |  {w}\u00d7{h}")
-
-    def _reload_current(self):
-        if self._current is not None and self.img.isVisible():
-            self._show()
-
-    def rate(self, n: int):
-        if self.idx >= len(self.photos):
-            return
-        p = self.photos[self.idx]
-        if not p.exists():
-            self.next()
-            return
-        new = pc.rate_photo(p, n)
-        self.photos[self.idx] = new
-        self.next()
-
-    def next(self):
-        if self.idx < len(self.photos):
-            self.idx += 1
-            self._show()
-
-    def prev(self):
-        if self.idx > 0:
-            self.idx -= 1
-            self._show()
-
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        if self._current is not None:
-            self._timer.start(150)
-
-    def reset(self):
-        self.photos = []
-        self.idx = 0
-        self._current = None
-        self._gen += 1
-        self.img.clear()
-        self.img.setVisible(False)
-        self.empty.setVisible(False)
-        self.info.setText("")
-        self.cnt.setText("")
-        self.cur_rating.setText("")
+    def load_settings(self, theme_name: str, font_size: int, threshold: int):
+        self.theme_combo.blockSignals(True)
+        self.theme_combo.setCurrentIndex(max(0, self.theme_combo.findData(theme_name)))
+        self.theme_combo.blockSignals(False)
+        self.font_spin.blockSignals(True)
+        self.font_spin.setValue(int(font_size))
+        self.font_spin.blockSignals(False)
+        self.thresh_spin.blockSignals(True)
+        self.thresh_spin.setValue(int(threshold))
+        self.thresh_spin.blockSignals(False)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -1379,16 +1059,30 @@ class RankPage(QWidget):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("photo_sort")
-        self.setMinimumSize(1100, 750)
-        self.resize(1400, 900)
+        self.setWindowTitle(i18n.t("app.title"))
+        self.setMinimumSize(1180, 760)
+        self.resize(1440, 920)
         self.setAcceptDrops(True)
         self.settings = QSettings("photo_sort", "photo_sort")
+        self.theme_name = str(self.settings.value("theme", "dark"))
+        self.font_size = int(self.settings.value("font_size", 10))
         self.current_folder: str | None = None
-        self.loader = ImageLoader()
+        self.catalog = catalog.Catalog()
+        self.loader = ui_common.ImageLoader()
         self.loader.start()
+        self.thumb_loader = ui_common.ThumbnailLoader()
+        self.thumb_loader.start()
+        self.scan_w: ui_common.ScanWorker | None = None
+        self.mig_w: ui_common.MigrationWorker | None = None
+        self.exp_w: ui_common.ExportWorker | None = None
         self._build()
         self._shortcuts()
+        self.toast = ui_common.Toast(self)
+        self.apply_theme(self.theme_name, save=False)
+        self.settings_page.load_settings(
+            self.theme_name, self.font_size,
+            int(self.settings.value("duplicates/threshold", pc.DUP_THRESHOLD)),
+        )
         last = self.settings.value("last_folder", "")
         if last and Path(str(last)).is_dir():
             self._set_folder(str(last))
@@ -1400,154 +1094,376 @@ class MainWindow(QMainWindow):
         ml.setContentsMargins(0, 0, 0, 0)
         ml.setSpacing(0)
 
-        # ── Sidebar ──────────────────────────────────────────
-        sb = QFrame()
-        sb.setFixedWidth(270)
-        sb.setStyleSheet(
-            f"QFrame {{"
-            f"  background: qlineargradient(x1:0, y1:0, x2:0, y2:1,"
-            f"    stop:0 {C_BG2}, stop:1 {C_BG});"
-            f"  border-right: 1px solid {C_BORDER};"
-            f"}}"
+        sidebar = QFrame()
+        sidebar.setFixedWidth(240)
+        sidebar.setStyleSheet(
+            "QFrame { background-color: #14141F; border-right: 1px solid #2A2A40; }"
+            " QPushButton#nav, QPushButton#ghost { color: #E8E8F0; }"
+            " QPushButton#nav:hover, QPushButton#ghost:hover { background-color: #2A2A40; }"
+            " QLabel#muted { color: #A0A0B8; }"
+            " QLabel#badge { color: #E8E8F0; background-color: #1A1A2E; }"
         )
-        sl = QVBoxLayout(sb)
-        sl.setContentsMargins(18, 24, 18, 18)
-        sl.setSpacing(14)
-
-        ll = QHBoxLayout()
-        li = QLabel("\U0001F5C2\uFE0F")
-        li.setStyleSheet("font-size: 26px;")
-        ll.addWidget(li)
-        lt = QLabel("photo_sort")
-        lt.setStyleSheet("font-size: 19px; font-weight: 800;")
-        ll.addWidget(lt)
-        ll.addStretch()
-        sl.addLayout(ll)
-        sl.addSpacing(8)
-
-        fl = QLabel("FOLDER")
-        fl.setStyleSheet(
-            f"font-size: 10px; font-weight: 700; color: {C_MUTED};"
-            f"  letter-spacing: 2px;"
-        )
-        sl.addWidget(fl)
-
-        self.folder_lbl = QLabel("No folder selected")
+        sl = QVBoxLayout(sidebar)
+        sl.setContentsMargins(14, 18, 14, 14)
+        sl.setSpacing(10)
+        logo = QLabel("photo_sort")
+        logo.setStyleSheet("font-size: 20px; font-weight: 800; color: #9D7FFF;")
+        sl.addWidget(logo)
+        tag = QLabel(i18n.t("app.tagline"))
+        tag.setObjectName("muted")
+        sl.addWidget(tag)
+        sl.addSpacing(6)
+        self.folder_lbl = QLabel(i18n.t("nav.no_folder"))
         self.folder_lbl.setWordWrap(True)
-        self.folder_lbl.setStyleSheet(
-            f"background-color: {C_CARD}; border-radius: 8px;"
-            f"  padding: 10px; font-size: 12px; color: {C_MUTED};"
-        )
+        self.folder_lbl.setObjectName("badge")
         sl.addWidget(self.folder_lbl)
-
-        self.folder_btn = QPushButton("\U0001F4C2  Select Folder")
+        self.folder_btn = QPushButton(i18n.t("nav.select_folder"))
         self.folder_btn.setObjectName("primary")
-        self.folder_btn.setFixedHeight(40)
-        self.folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.folder_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.folder_btn.setToolTip("Select a folder (Ctrl+O)")
         self.folder_btn.clicked.connect(self._select_folder)
         sl.addWidget(self.folder_btn)
-
-        sl.addSpacing(12)
-
-        mlbl = QLabel("MODES")
-        mlbl.setStyleSheet(
-            f"font-size: 10px; font-weight: 700; color: {C_MUTED};"
-            f"  letter-spacing: 2px;"
-        )
-        sl.addWidget(mlbl)
-
-        self.modes: list[ModeButton] = []
-        for icon, title, sub, idx in [
-            ("\U0001F50D", "Duplicate Deleter", "Find & remove dupes", 1),
-            ("\U0001F4DD", "Name Normaliser", "Standardize names", 2),
-            ("\u2B50", "Photo Ranker", "Rate your photos", 3),
-        ]:
-            mb = ModeButton(icon, title, sub)
-            mb.clicked.connect(lambda _, i=idx: self._switch(i))
-            sl.addWidget(mb)
-            self.modes.append(mb)
-
+        sl.addSpacing(8)
+        self.nav_buttons: list[ui_common.ModeButton] = []
+        nav = [
+            ("home", "nav.home", 0),
+            ("grid", "nav.grid", 1),
+            ("copy", "nav.duplicates", 2),
+            ("wand", "nav.normalise", 3),
+            ("trash", "nav.trash", 4),
+            ("settings", "nav.settings", 5),
+        ]
+        for icon_name, key, idx in nav:
+            btn = ui_common.ModeButton(icon_name, i18n.t(key))
+            btn.clicked.connect(lambda _, i=idx: self._switch(i))
+            sl.addWidget(btn)
+            self.nav_buttons.append(btn)
         sl.addStretch()
+        self.theme_btn = QPushButton("")
+        self.theme_btn.setObjectName("ghost")
+        self.theme_btn.clicked.connect(self.toggle_theme)
+        sl.addWidget(self.theme_btn)
+        self.help_btn = QPushButton("? " + i18n.t("nav.help"))
+        self.help_btn.setObjectName("ghost")
+        self.help_btn.clicked.connect(self.show_help)
+        sl.addWidget(self.help_btn)
+        version = QLabel("v2.0")
+        version.setObjectName("muted")
+        version.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        sl.addWidget(version)
+        ml.addWidget(sidebar)
 
-        ft = QLabel("photo_sort v1.0")
-        ft.setStyleSheet(f"font-size: 11px; color: {C_MUTED};")
-        ft.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        sl.addWidget(ft)
-
-        ml.addWidget(sb)
-
-        # ── Content stack ────────────────────────────────────
         self.stack = QStackedWidget()
-        self.welcome = WelcomePage()
+        self.home = HomePage()
+        self.grid = ui_grid.GridPage(self.catalog, self.thumb_loader)
         self.dup = DupPage(self)
         self.norm = NormPage(self)
-        self.rank = RankPage(self)
-        self.stack.addWidget(self.welcome)   # 0
-        self.stack.addWidget(self.dup)       # 1
-        self.stack.addWidget(self.norm)      # 2
-        self.stack.addWidget(self.rank)      # 3
+        self.trash = TrashPage(self)
+        self.settings_page = SettingsPage(self)
+        self.culling = ui_culling.CullingPage(self.catalog, self.loader, self.thumb_loader)
+        for page in (self.home, self.grid, self.dup, self.norm, self.trash,
+                     self.settings_page, self.culling):
+            self.stack.addWidget(page)
         ml.addWidget(self.stack, 1)
+
+        self.status = self.statusBar()
+        self.status_lbl = QLabel("")
+        self.status.addWidget(self.status_lbl)
+
+        self.home.step_requested.connect(self._on_step)
+        self.grid.photo_activated.connect(self.open_culling)
+        self.grid.rating_changed.connect(self._on_rating_changed)
+        self.grid.trashed.connect(self._on_grid_trashed)
+        self.grid.export_requested.connect(self.open_export)
+        self.grid.dates_requested.connect(self.open_dates)
+        self.grid.tags_requested.connect(self.open_tags)
+        self.grid.rescan_requested.connect(self._start_scan)
+        self.grid.migrate_requested.connect(self._migrate_legacy)
+        self.culling.back_requested.connect(self._back_from_culling)
+        self.culling.rating_changed.connect(self._on_rating_changed)
+        self.culling.date_requested.connect(lambda pid: self.open_dates([pid]))
+        self.settings_page.theme_changed.connect(self.apply_theme)
+        self.settings_page.font_size_changed.connect(self.apply_font_size)
+        self.settings_page.threshold_changed.connect(
+            lambda v: self.settings.setValue("duplicates/threshold", int(v))
+        )
+        self.settings_page.migrate_requested.connect(self._migrate_legacy)
+        self.settings_page.export_requested.connect(lambda: self.open_export([]))
 
     def _shortcuts(self):
         QShortcut(QKeySequence("Ctrl+O"), self, activated=self._select_folder)
-        QShortcut(QKeySequence("Ctrl+1"), self, activated=lambda: self._switch(1))
-        QShortcut(QKeySequence("Ctrl+2"), self, activated=lambda: self._switch(2))
-        QShortcut(QKeySequence("Ctrl+3"), self, activated=lambda: self._switch(3))
+        for i in range(1, 6):
+            QShortcut(QKeySequence(f"Ctrl+{i}"), self, activated=lambda n=i: self._switch(n))
+        QShortcut(QKeySequence("?"), self, activated=self.show_help)
+        QShortcut(QKeySequence("F5"), self, activated=self._start_scan)
+        QShortcut(QKeySequence("Ctrl+Z"), self, activated=self._undo_last)
 
-    # ── actions ───────────────────────────────────────────────
+    # ── theme / settings ─────────────────────────────────────────────────
+    def apply_theme(self, name: str, save: bool = True) -> None:
+        self.theme_name = "light" if name == "light" else "dark"
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(theme.stylesheet(self.theme_name, self.font_size))
+        self.grid.set_theme(self.theme_name)
+        self.culling.set_theme(self.theme_name)
+        self.theme_btn.setText(
+            ("☀ " + i18n.t("nav.theme_light"))
+            if self.theme_name == "dark"
+            else ("☾ " + i18n.t("nav.theme_dark"))
+        )
+        if save:
+            self.settings.setValue("theme", self.theme_name)
+
+    def apply_font_size(self, size: int) -> None:
+        self.font_size = int(size)
+        self.settings.setValue("font_size", self.font_size)
+        self.apply_theme(self.theme_name, save=False)
+
+    def toggle_theme(self) -> None:
+        self.apply_theme("light" if self.theme_name == "dark" else "dark")
+        self.settings_page.load_settings(
+            self.theme_name, self.font_size,
+            int(self.settings.value("duplicates/threshold", pc.DUP_THRESHOLD)),
+        )
+
+    def show_help(self) -> None:
+        ui_common.HelpDialog(self).exec()
+
+    # ── folder / scan ────────────────────────────────────────────────────
     def _is_busy(self) -> bool:
-        return self.dup.is_busy() or self.norm.is_busy()
+        workers = (self.scan_w, self.mig_w, self.exp_w)
+        return any(w is not None and w.isRunning() for w in workers) or (
+            self.dup.is_busy() or self.norm.is_busy()
+        )
 
     def _select_folder(self):
         if self._is_busy():
-            QMessageBox.warning(
-                self, "Busy", "A processing task is running. Please wait."
-            )
+            QMessageBox.warning(self, i18n.t("common.busy"), i18n.t("common.busy"))
             return
-        d = QFileDialog.getExistingDirectory(self, "Select Photo Folder")
+        d = QFileDialog.getExistingDirectory(self, i18n.t("nav.select_folder"))
         if d:
             self._set_folder(d)
 
     def _set_folder(self, d: str):
         self.current_folder = d
-        self.folder_lbl.setText(d)
-        self.folder_lbl.setStyleSheet(
-            f"background-color: {C_CARD}; border-radius: 8px;"
-            f"  padding: 10px; font-size: 12px; color: {C_TEXT};"
-            f"  border: 1px solid {C_ACCENT};"
-        )
+        self.folder_lbl.setText(Path(d).name)
+        self.folder_lbl.setToolTip(d)
         self.settings.setValue("last_folder", d)
+        self.grid.reset()
         self.dup.reset()
         self.norm.reset()
-        self.rank.reset()
-        idx = self.stack.currentIndex()
-        if idx == 1:
-            self.dup.start()
-        elif idx == 3:
-            self.rank.start()
+        self.culling.reset()
+        self._start_scan()
 
-    def _switch(self, idx: int):
+    def _start_scan(self):
         if not self.current_folder:
-            QMessageBox.warning(
-                self, "No Folder", "Please select a folder first."
-            )
             return
-        if self._is_busy():
-            QMessageBox.warning(
-                self, "Busy", "A processing task is running. Please wait."
-            )
+        if self.scan_w is not None and self.scan_w.isRunning():
             return
-        for i, b in enumerate(self.modes):
-            b.set_active(i == idx - 1)
-        self.stack.setCurrentIndex(idx)
-        if idx == 1:
-            self.dup.start()
-        elif idx == 3:
-            self.rank.start()
+        self.status_lbl.setText(i18n.t("nav.busy"))
+        self.scan_w = ui_common.ScanWorker(
+            self.current_folder, self.catalog.db_path,
+            self.catalog.thumbs_dir, self.catalog.trash_dir,
+        )
+        self.scan_w.progress.connect(self._on_scan_progress)
+        self.scan_w.done.connect(self._on_scan_done)
+        self.scan_w.error.connect(self._on_scan_error)
+        self.scan_w.start()
 
-    # ── drag & drop ───────────────────────────────────────────
+    def _on_scan_progress(self, c: int, t: int):
+        self.status_lbl.setText(f"{i18n.t('nav.busy')} {c}/{t}")
+
+    def _on_scan_done(self, stats):
+        self.status_lbl.setText(i18n.t("toast.scanned", count=stats.total))
+        self.show_toast(i18n.t("toast.scanned", count=stats.total))
+        self.on_data_changed()
+        self._check_migration()
+
+    def _on_scan_error(self, msg: str):
+        self.status_lbl.setText("")
+        self.show_toast(i18n.t("error.scan", message=msg))
+
+    def _check_migration(self):
+        paths = self.catalog.legacy_rating_paths()
+        if not paths:
+            return
+        reply = QMessageBox.question(
+            self, i18n.t("grid.migrate"),
+            i18n.t("grid.migrate_prompt", count=len(paths)),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            self._run_migration(paths)
+
+    def _migrate_legacy(self):
+        paths = self.catalog.legacy_rating_paths()
+        if not paths:
+            self.show_toast(i18n.t("norm.nothing"))
+            return
+        self._run_migration(paths)
+
+    def _run_migration(self, paths):
+        if self.mig_w is not None and self.mig_w.isRunning():
+            return
+        self.mig_w = ui_common.MigrationWorker(paths)
+        self.mig_w.done.connect(self._on_migration_done)
+        self.mig_w.error.connect(lambda m: self.show_toast(i18n.t("error.migrate", message=m)))
+        self.mig_w.start()
+
+    def _on_migration_done(self, result):
+        self.show_toast(i18n.t("toast.migrated"))
+        self.status_lbl.setText(i18n.t(
+            "settings.migrate_done", migrated=result.migrated,
+            renamed=result.renamed, conflicts=len(result.conflicts),
+        ))
+        self._start_scan()
+
+    def on_data_changed(self):
+        self.grid.refresh()
+        self.home.update_stats(self.catalog.stats())
+        self.trash.refresh()
+
+    def _on_rating_changed(self, *args):
+        self.home.update_stats(self.catalog.stats())
+        if self.stack.currentWidget() is self.culling:
+            self.grid.refresh()
+
+    def _on_grid_trashed(self, count: int):
+        self.show_toast(
+            i18n.t("toast.trashed", count=count),
+            i18n.t("toast.undo"),
+            self._undo_last,
+        )
+        self.on_data_changed()
+
+    def _undo_last(self):
+        result = self.catalog.undo_last()
+        if result.undone:
+            self.show_toast(i18n.t("toast.undo"))
+        self.on_data_changed()
+
+    def undo_session(self, session_id: int):
+        self.catalog.undo_last(session_id)
+        self.on_data_changed()
+
+    def trash_paths(self, paths) -> tuple[int, int | None]:
+        session = self.catalog.begin_session("trash")
+        count = 0
+        for path in paths:
+            pid = self.catalog.id_for_path(path)
+            if pid is not None:
+                if self.catalog.trash_photo(pid, session_id=session) is not None:
+                    count += 1
+            else:
+                src = Path(path)
+                if src.exists():
+                    dest = self.catalog.trash_dir / src.name
+                    n = 1
+                    while dest.exists():
+                        dest = self.catalog.trash_dir / f"{src.stem}_{n}{src.suffix}"
+                        n += 1
+                    src.rename(dest)
+                    count += 1
+        self.catalog.end_session(session)
+        return count, session
+
+    # ── navigation ───────────────────────────────────────────────────────
+    def _switch(self, idx: int):
+        if self._is_busy():
+            QMessageBox.warning(self, i18n.t("common.busy"), i18n.t("common.busy"))
+            return
+        self.stack.setCurrentIndex(idx)
+        for i, btn in enumerate(self.nav_buttons):
+            btn.setChecked(i == idx)
+        if idx == 1:
+            self.grid.refresh()
+        elif idx == 2:
+            self.dup.start()
+        elif idx == 4:
+            self.trash.refresh()
+        elif idx == 0:
+            self.home.update_stats(self.catalog.stats())
+
+    def _on_step(self, key: str):
+        if key == "import":
+            self._select_folder()
+        elif key == "duplicates":
+            self._switch(2)
+        elif key == "dates":
+            self._switch(1)
+            self.open_dates(self.grid.selected_photo_ids() or [r.id for r in self.grid.model.rows[:1]])
+        elif key == "normalise":
+            self._switch(3)
+        elif key == "rank":
+            self._switch(1)
+        elif key == "export":
+            self.open_export([])
+
+    def open_culling(self, photo_id: int):
+        ids = [r.id for r in self.grid.model.rows]
+        if not ids:
+            return
+        self.culling.open_photos(ids, photo_id)
+        self.stack.setCurrentWidget(self.culling)
+        for btn in self.nav_buttons:
+            btn.setChecked(False)
+
+    def _back_from_culling(self):
+        self.stack.setCurrentIndex(1)
+        for i, btn in enumerate(self.nav_buttons):
+            btn.setChecked(i == 1)
+        self.grid.refresh()
+
+    # ── dialogs / actions ────────────────────────────────────────────────
+    def open_dates(self, ids):
+        if not ids:
+            return
+        dialog = DateDialog(ids, self.catalog, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            count = dialog.apply_dates()
+            self.show_toast(i18n.t("dates.apply") + f" ({count})")
+            self.on_data_changed()
+            if self.stack.currentWidget() is self.culling:
+                self.culling._show_index(self.culling.idx)
+
+    def open_tags(self, ids):
+        if not ids:
+            return
+        dialog = TagDialog(ids, self.catalog, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            dialog.apply_tags()
+            self.on_data_changed()
+
+    def open_export(self, ids):
+        rows = [self.catalog.get_photo(i) for i in ids] if ids else self.grid.model.rows
+        rows = [r for r in rows if r is not None]
+        if not rows:
+            return
+        dialog = ExportDialog(len(rows), self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        opts = dialog.options()
+        self.exp_w = ui_common.ExportWorker(
+            rows, opts["dest"], opts["mode"], opts["by"],
+            opts["prefix"], opts["move"],
+        )
+        self.exp_w.progress.connect(self._on_scan_progress)
+        self.exp_w.done.connect(lambda n: self._on_export_done(n))
+        self.exp_w.error.connect(lambda m: self.show_toast(i18n.t("error.export", message=m)))
+        self.exp_w.start()
+
+    def _on_export_done(self, count: int):
+        self.status_lbl.setText(i18n.t("export.done", count=count))
+        self.show_toast(i18n.t("export.done", count=count))
+        self.on_data_changed()
+
+    # ── toast / drag & drop / close ──────────────────────────────────────
+    def show_toast(self, text: str, action_text: str = "", callback=None):
+        self.toast.show_message(text, action_text, callback)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "toast"):
+            self.toast.reposition()
+
     def dragEnterEvent(self, event):
         mime = event.mimeData()
         if mime.hasUrls() and any(u.isLocalFile() for u in mime.urls()):
@@ -1561,35 +1477,35 @@ class MainWindow(QMainWindow):
                 path = Path(url.toLocalFile())
                 if path.is_dir():
                     if self._is_busy():
-                        QMessageBox.warning(
-                            self, "Busy",
-                            "A processing task is running. Please wait.",
-                        )
+                        QMessageBox.warning(self, i18n.t("common.busy"), i18n.t("common.busy"))
                     else:
                         self._set_folder(str(path))
                     break
         event.acceptProposedAction()
 
     def closeEvent(self, event):
-        for worker in (self.dup.w, self.norm.w, self.norm.undo_w):
+        for worker in (self.scan_w, self.mig_w, self.exp_w, self.dup.w,
+                       self.norm.w, self.norm.undo_w):
             if worker is not None and worker.isRunning():
                 worker.requestInterruption()
                 worker.wait()
         self.loader.stop()
         self.loader.wait()
+        self.thumb_loader.stop()
+        self.thumb_loader.wait()
+        try:
+            self.catalog.close()
+        except Exception:
+            pass
         super().closeEvent(event)
 
 
-# ═══════════════════════════════════════════════════════════════
-#  ENTRY POINT
-# ═══════════════════════════════════════════════════════════════
 def main():
     setup_logging()
     app = QApplication(sys.argv)
     app.setOrganizationName("photo_sort")
     app.setApplicationName("photo_sort")
-    app.setStyleSheet(STYLE)
-    app.setFont(QFont("Segoe UI", 10))
+    app.setFont(QFont("Inter", 10))
     win = MainWindow()
     win.show()
     sys.exit(app.exec())

@@ -214,7 +214,11 @@ def plan_normalization(
         n = 1
         while True:
             dest = folder / f"{ds}_{n}{p.suffix}"
-            if dest not in used and not dest.exists():
+            if (
+                dest not in used
+                and not dest.exists()
+                and not Path(str(dest) + ".photo_sort.json").exists()
+            ):
                 break
             n += 1
         used.add(dest)
@@ -262,7 +266,14 @@ def apply_normalization(
                 continue
             entry.dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(entry.src), str(entry.dest))
-            moves.append({"old": str(entry.src), "new": str(entry.dest)})
+            move = {"old": str(entry.src), "new": str(entry.dest)}
+            src_sc = Path(str(entry.src) + ".photo_sort.json")
+            dest_sc = Path(str(entry.dest) + ".photo_sort.json")
+            if src_sc.exists():
+                shutil.move(str(src_sc), str(dest_sc))
+                move["sidecar_old"] = str(src_sc)
+                move["sidecar_new"] = str(dest_sc)
+            moves.append(move)
         except OSError as exc:
             log.error("Rename failed %s -> %s: %s", entry.src, entry.dest, exc)
             errors += 1
@@ -305,6 +316,11 @@ def undo_last_normalization(folder) -> tuple[int, int]:
             if new.exists() and not old.exists():
                 old.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(new), str(old))
+                sc_new = Path(move.get("sidecar_new", "")) if move.get("sidecar_new") else None
+                sc_old = Path(move.get("sidecar_old", "")) if move.get("sidecar_old") else None
+                if sc_new and sc_old and sc_new.exists():
+                    sc_old.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(sc_new), str(sc_old))
                 done += 1
             else:
                 errors += 1

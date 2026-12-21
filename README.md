@@ -1,21 +1,26 @@
-# photo_sort
+# photo_sort v2
 
-A desktop application to clean up, rename, and rank photo collections.
+Application desktop **française** de tri de photos personnelles : locale, non destructive, pensée pour quelques milliers d'images.
 
-## Features
+## Fonctionnalités
 
-1. **Duplicate Deleter** — Finds visually similar photos with perceptual hashing (pHash), groups them transitively (A~B and B~C puts A, B and C in one group), and shows the best photo next to each duplicate. Keep the best, keep the whole group, delete one duplicate, or delete the group; deleted files go to `_photo_sort_trash` (never permanently removed).
-2. **Name Normaliser** — Flattens photos from subfolders into the root folder and renames them to `YYYY_MM_DD_ID` using EXIF dates (falling back to file dates). A mandatory preview shows every move before anything happens; each session writes a `.photo_sort_manifest.json` manifest so the last run can be undone.
-3. **Photo Ranker** — Scroll through photos one by one and rate them with keys `1`–`5`. Ratings are prepended to the filename as `$` prefixes (e.g. `$$$_2023_10_25_1.jpg`); `0` clears a rating. Non-dated names keep their original stem (`$$_vacation.jpg`).
+1. **Accueil** — assistant en 6 étapes (Importer → Dédoublonner → Corriger les dates → Normaliser → Classer → Exporter), statistiques du catalogue, glisser-déposer d'un dossier.
+2. **Grille** — vignettes virtualisées (QListView + modèle + délégué), recherche, filtres (note, couleur, favori, doublons), tri (date de prise, nom, note, taille, ajout), multi-sélection, actions par lot (noter 0–5, couleur, favori, taguer, corriger les dates, corbeille, exporter), double-clic → culling.
+3. **Culling plein écran** — grande image avec zoom/pan (molette, glisser, double-clic fit/100 %), bande de vignettes, panneau EXIF repliable, comparaison 2 à 4 photos avec zoom synchronisé, raccourcis `0`–`5`, `P`, `X`, `F`, `←`/`→`, `Échap`.
+4. **Doublons** — pHash + groupes transitifs, meilleur gardien à gauche, actions garder le meilleur / tout garder / supprimer ce doublon / supprimer le groupe, seuil réglable, cache SQLite des hashes.
+5. **Normalisation** — aperçu obligatoire (N modifications, dates min/max, conflits, dossiers vidés, exclusion ligne par ligne), renommage `YYYY_MM_DD_N`, manifeste `.photo_sort_manifest.json`, annulation du dernier lot.
+6. **Corbeille** — corbeille applicative (`~/.cache/photo_sort/trash`), restauration, vidage, taille totale, undo global du dernier lot, toasts « Annuler ».
+7. **Export** — CSV (notes, tags, dates, dimensions) ou dossiers par note/date, préfixe `$` optionnel, copie par défaut ou déplacement.
+8. **Réglages** — thème sombre (défaut) ou clair, taille de police, seuil de doublons, migration des notations `$`, export.
+9. **Non destructif** — les notes, couleurs, tags, favoris et dates corrigées vivent dans un sidecar JSON `photo.jpg.photo_sort.json` ; le catalogue SQLite (`~/.cache/photo_sort/catalog.sqlite3`) n'est qu'un index/cache reconstruit au scan.
 
-## Requirements
+## Prérequis
 
 - Python ≥ 3.10
-- PyQt6 ≥ 6.5
-- Pillow ≥ 10, imagehash, NumPy
-- Optional: `pillow-heif` for HEIC/HEIF support (`pip install -e ".[heic]"`)
+- PyQt6 ≥ 6.5, Pillow ≥ 10, imagehash, NumPy
+- Optionnel : `pillow-heif` pour HEIC/HEIF (`pip install -e ".[heic]"`)
 
-## Install and run
+## Installation et lancement
 
 ```bash
 python3 -m venv venv
@@ -24,42 +29,57 @@ pip install -e ".[heic]"
 python3 photo_sort.py
 ```
 
-Or, with the quick-start requirements file:
+Ou avec le fichier de démarrage rapide :
 
 ```bash
 pip install -r requirements.txt
 python3 photo_sort.py
 ```
 
-## Keyboard shortcuts
+## Raccourcis clavier
 
 **Global**
 
-- `Ctrl+O` — select a folder (drag & drop also works)
-- `Ctrl+1` / `Ctrl+2` / `Ctrl+3` — switch mode
+- `Ctrl+O` — choisir un dossier (le glisser-déposer fonctionne aussi)
+- `Ctrl+1` … `Ctrl+5` — Accueil, Grille, Doublons, Normaliser, Corbeille
+- `F5` — rescanner le dossier
+- `Ctrl+Z` — annuler le dernier lot (corbeille, notation, dates)
+- `?` — aide des raccourcis
 
-**Duplicate Deleter**
+**Grille**
 
-- `↑` / `←` — previous group
-- `K` — keep best (move the other members to trash)
-- `B` — keep all (remember the group so it is skipped next time)
-- `→` — delete the current duplicate
-- `D` — delete the whole group
+- `0`–`5` — noter la sélection
+- `F` — basculer favori
+- `Suppr` — mettre la sélection à la corbeille
+- `Entrée` / double-clic — ouvrir le culling
 
-**Photo Ranker**
+**Culling**
 
-- `1`–`5` — rate and move to the next photo
-- `0` — clear the rating
-- `←` — previous photo
-- `→` — skip
+- `←` / `→` — photo précédente / suivante
+- `0`–`5` — noter et avancer
+- `P` — noter 5 et avancer
+- `X` — rejeter (note 0 + couleur rouge)
+- `F` — favori
+- `Échap` — retour à la grille
 
-## How it works
+**Doublons**
 
-- **Trash**: deletions move files to `_photo_sort_trash/` inside the selected folder, with collision suffixes (`_1`, `_2`…). The trash folder is skipped by every scan.
-- **Normalisation manifest**: `.photo_sort_manifest.json` in the selected folder records each session's `old → new` moves; **Undo Last** reverses the most recent session.
-- **Duplicate cache**: pHash values are cached in `~/.cache/photo_sort/hashes.sqlite3`, keyed by path, mtime and size. The threshold (0–10, default 5) is stored in `QSettings` under `duplicates/threshold`.
-- **Image display**: EXIF orientation is applied, JPEG/TIFF are decoded at display size, and HEIC/HEIF are decoded through `pillow-heif`. Loading happens off the UI thread with a small LRU cache.
-- **Logging**: `~/.cache/photo_sort/photo_sort.log` and the console.
+- `↑` / `←` — groupe précédent
+- `K` — garder le meilleur
+- `B` — tout garder (groupe ignoré au prochain scan)
+- `→` — supprimer le doublon courant
+- `D` — supprimer le groupe
+
+## Fonctionnement
+
+- **Sidecar** : `photo.jpg.photo_sort.json` contient `version`, `rating` (0–5), `color`, `tags`, `favorite`, `date`, `date_source`, `updated`. Écriture atomique (fichier temporaire + `fsync` + `os.replace`), clés inconnues conservées, sidecar corrompu jamais écrasé.
+- **Catalogue** : SQLite `~/.cache/photo_sort/catalog.sqlite3`, migrations par `PRAGMA user_version`, scan incrémental, index composites, historique append-only, vignettes 256 px WebP q80 + 512 px à la demande (budget LRU 512 Mo).
+- **Corbeille** : `~/.cache/photo_sort/trash`, avec restauration et vidage depuis l'écran Corbeille.
+- **Normalisation** : manifeste `.photo_sort_manifest.json` dans le dossier choisi, annulation du dernier lot ; les sidecars suivent leur photo.
+- **Doublons** : hashes pHash en cache dans `~/.cache/photo_sort/hashes.sqlite3` (clé chemin + mtime + taille), seuil 0–10 (défaut 5).
+- **Affichage** : orientation EXIF appliquée, décodage à la taille d'affichage, HEIC via `pillow-heif`, chargement hors thread UI avec cache LRU.
+- **Journal** : `~/.cache/photo_sort/photo_sort.log` et console.
+- **Variable d'environnement** : `PHOTO_SORT_CACHE_DIR` déplace le dossier de cache (catalogue, vignettes, corbeille, hashes).
 
 ## Tests
 
@@ -68,24 +88,31 @@ pip install -e ".[dev,heic]"
 QT_QPA_PLATFORM=offscreen pytest -q
 ```
 
-The suite covers the core module (dates, traversal, idempotent normalisation, manifest/undo, rating, duplicate grouping, hash cache) and the UI flows (orientation, HEIC, ranker navigation, duplicate groups, folder changes). Manual scenarios are listed in `docs/manual-scenarios.md`.
+La suite couvre le cœur sans Qt (`core.py`), le sidecar, le catalogue, le thème/i18n et les parcours UI offscreen (grille, culling, doublons, normalisation, dates, tags, corbeille, export, fenêtre principale). Scénarios manuels : `docs/manual-scenarios.md`.
 
-## Project layout
+## Structure du projet
 
 ```
-photo_sort.py      PyQt6 UI, workers, image loader
-core.py            Qt-free logic: traversal, dates, normalisation, rating, hashing, duplicates
-tests/             pytest suite (core + offscreen UI)
-docs/              agent docs and manual scenarios
+photo_sort.py      fenêtre principale, pages, dialogues, workers
+core.py            logique sans Qt : parcours, dates, normalisation, notation, hashing, doublons
+catalog.py         catalogue SQLite, scan, requêtes, historique, corbeille, vignettes
+sidecar.py         sidecar JSON, migration `$`, import/export XMP
+i18n.py            chaînes françaises centralisées
+theme.py           tokens clair/sombre, feuille de style, icônes SVG
+ui_common.py       chargeurs d'images/vignettes, toasts, cartes, aide, workers scan/export/migration
+ui_grid.py         grille virtualisée (modèle, délégué, filtres, actions par lot)
+ui_culling.py      vue culling plein écran (zoom, filmstrip, EXIF, comparaison)
+tests/             suite pytest (cœur, sidecar, catalogue, UI offscreen)
+docs/              docs agents et scénarios manuels
 ```
 
-## Limitations
+## Limites
 
-- RAW files and videos are not supported.
-- HEIC/HEIF requires the optional `pillow-heif` extra.
-- A very large PNG (above Qt's 256 MB decoded-image allocation limit) may fail to display.
-- The interface is in English.
+- RAW et vidéos non pris en charge.
+- HEIC/HEIF nécessite l'extra `pillow-heif`.
+- Un PNG très volumineux (au-delà de la limite Qt de 256 Mo décodés) peut ne pas s'afficher.
+- Export XMP optionnel non prioritaire (le sidecar JSON reste la source de vérité).
 
-## License
+## Licence
 
-MIT — see [LICENSE](LICENSE).
+MIT — voir [LICENSE](LICENSE).

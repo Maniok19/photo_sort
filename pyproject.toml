@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "photo-sort"
-version = "1.0.0"
-description = "Desktop app to find duplicates, normalise names and rank photos."
+version = "2.0.0"
+description = "Application desktop française de tri de photos : catalogue local, grille, culling, notation non destructive."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -25,7 +25,7 @@ dev = ["pytest>=8,<9"]
 photo-sort = "photo_sort:main"
 
 [tool.setuptools]
-py-modules = ["core", "photo_sort"]
+py-modules = ["core", "photo_sort", "catalog", "sidecar", "i18n", "theme", "ui_common", "ui_grid", "ui_culling"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

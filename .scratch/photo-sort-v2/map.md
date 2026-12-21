@@ -78,13 +78,13 @@ Carte fermée le 2026-12-21 : les 14 tickets sont résolus, la frontière est vi
 
 ## Implémentation (post-clôture)
 
-Implémentée dans le commit `d8b3068`, complétée par `29455f1` (décodage QImage hors thread UI), `26bf07e` (slots faibles inter-threads + arrêt des timers) et le commit XMP (export/import XMP depuis les Réglages, 53 tests, CI run `50888533475` success) (« feat(v2): catalogue SQLite, grille virtualisée, culling, sidecar non destructif et interface française »).
+Implémentée dans le commit `d8b3068`, complétée par `29455f1` (décodage QImage hors thread UI), `26bf07e` (slots faibles inter-threads + arrêt des timers) et le commit XMP (export/import XMP depuis les Réglages, 53 tests, aperçu des fichiers cibles dans le dialogue d'export, arrêt du timer du toast à la fermeture ; 54 tests ; CI run `50894309093` success) (« feat(v2): catalogue SQLite, grille virtualisée, culling, sidecar non destructif et interface française »).
 
 ### Proof
 
 | Commande | Résultat |
 |---|---|
-| `QT_QPA_PLATFORM=offscreen pytest -q` | 53 passed |
+| `QT_QPA_PLATFORM=offscreen pytest -q` | 54 passed |
 | `python -c "import photo_sort, catalog, sidecar, i18n, theme, ui_common, ui_grid, ui_culling"` | imports OK |
 | Smoke offscreen (scan 6 photos, grille, culling, captures) | OK, captures `home.png`, `grid.png`, `culling.png` |
 | `git log --oneline -1` | `d8b3068` |
@@ -97,5 +97,4 @@ Implémentée dans le commit `d8b3068`, complétée par `29455f1` (décodage QIm
 
 ### Known defects, not fixed
 
-- Le dialogue d'export ne propose pas d'aperçu avant confirmation.
 - La migration `$` ne couvre pas les notations présentes dans un sidecar XMP externe.

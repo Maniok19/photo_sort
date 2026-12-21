@@ -44,6 +44,7 @@ from PyQt6.QtWidgets import (
 
 import catalog
 import i18n
+import ui_common
 import theme
 
 PHOTO_ROLE = int(Qt.ItemDataRole.UserRole) + 1
@@ -261,7 +262,7 @@ class GridPage(QWidget):
         self._theme = "dark"
         self._build()
         self._shortcuts()
-        self.thumb_loader.loaded.connect(self._on_thumb_loaded)
+        self.thumb_loader.loaded.connect(ui_common.weak_slot(self, "_on_thumb_loaded"))
 
     def _build(self):
         lay = QVBoxLayout(self)
@@ -411,7 +412,12 @@ class GridPage(QWidget):
         self._theme = name
         self.delegate.set_theme(name)
 
+    def shutdown(self) -> None:
+        """Stop pending timers before the widget is destroyed."""
+        self._timer.stop()
+
     def reset(self) -> None:
+        self._timer.stop()
         self.model.set_rows([])
         self.count_lbl.setText("")
         self.empty.setVisible(False)

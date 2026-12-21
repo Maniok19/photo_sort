@@ -125,6 +125,8 @@ def test_grid_loads_filters_and_sorts(qapp, cat, thumb_loader, tmp_path):
     page.search.setText("")
     page.rating_filter.setCurrentIndex(page.rating_filter.findData(5))
     assert page.model.rowCount() == 0
+    if hasattr(page, 'shutdown'):
+        page.shutdown()
     page.close()
 
 
@@ -143,6 +145,8 @@ def test_grid_rating_favorite_and_sidecar(qapp, cat, thumb_loader, tmp_path):
     sc, _ = sidecar.read_sidecar(p)
     assert sc.favorite is True
     assert page.model.rows[0].favorite is True
+    if hasattr(page, 'shutdown'):
+        page.shutdown()
     page.close()
 
 
@@ -160,6 +164,8 @@ def test_grid_trash_and_undo(qapp, cat, thumb_loader, tmp_path):
     result = cat.undo_last()
     assert result.undone >= 1
     assert p.exists()
+    if hasattr(page, 'shutdown'):
+        page.shutdown()
     page.close()
 
 
@@ -174,6 +180,9 @@ def test_grid_multi_select_batch(qapp, cat, thumb_loader, tmp_path):
     assert len(page.selected_photo_ids()) == 2
     page.apply_rating(5)
     assert all(r.rating == 5 for r in cat.query())
+    page.shutdown()
+    if hasattr(page, 'shutdown'):
+        page.shutdown()
     page.close()
 
 
@@ -201,6 +210,8 @@ def test_culling_navigation_rating_and_exif(qapp, cat, loader, thumb_loader, tmp
     page.reject()
     assert cat.get_photo(ids[0]).rating == 0
     assert cat.get_photo(ids[0]).color == "red"
+    if hasattr(page, 'shutdown'):
+        page.shutdown()
     page.close()
 
 
@@ -218,6 +229,8 @@ def test_culling_compare_mode(qapp, cat, loader, thumb_loader, tmp_path):
     assert len(page.compare_widget.panels) == 3
     page.compare_btn.setChecked(False)
     assert page.compare_widget is None
+    if hasattr(page, 'shutdown'):
+        page.shutdown()
     page.close()
 
 
@@ -238,6 +251,8 @@ def test_dup_page_groups_and_keep_best(qapp, cat, loader, tmp_path):
     qapp.processEvents()
     assert cat.count() == 1
     assert len(cat.list_trash()) == 2
+    if hasattr(page, 'shutdown'):
+        page.shutdown()
     page.close()
 
 
@@ -260,6 +275,9 @@ def test_dup_page_keep_all_persists(qapp, cat, loader, tmp_path):
     assert wait_until(lambda: not page.is_busy())
     qapp.processEvents()
     assert page.groups == []
+    page.shutdown()
+    if hasattr(page, 'shutdown'):
+        page.shutdown()
     page.close()
 
 
@@ -282,6 +300,8 @@ def test_norm_page_preview_apply_undo(qapp, monkeypatch, tmp_path):
     assert wait_until(lambda: not page.is_busy() and (root / "sub" / "a.jpg").exists())
     qapp.processEvents()
     assert (root / "sub" / "b.jpg").exists()
+    if hasattr(page, 'shutdown'):
+        page.shutdown()
     page.close()
 
 
@@ -301,6 +321,8 @@ def test_norm_page_all_already_named_skips_dialog(qapp, monkeypatch, tmp_path):
     qapp.processEvents()
     assert called["dialog"] is False
     assert "déjà normalisé" in page.res.text() or "Rien à modifier" in page.res.text()
+    if hasattr(page, 'shutdown'):
+        page.shutdown()
     page.close()
 
 
@@ -393,6 +415,8 @@ def test_trash_page_restore(qapp, cat, tmp_path):
     page.restore_selected()
     assert p.exists()
     assert page.table.rowCount() == 0
+    if hasattr(page, 'shutdown'):
+        page.shutdown()
     page.close()
 
 
@@ -443,6 +467,8 @@ def test_grid_color_filter_and_empty_state(qapp, cat, thumb_loader, tmp_path):
     page.color_filter.setCurrentIndex(page.color_filter.findData("blue"))
     assert page.model.rowCount() == 0
     assert not page.empty.isHidden()
+    if hasattr(page, 'shutdown'):
+        page.shutdown()
     page.close()
 
 
@@ -465,6 +491,8 @@ def test_culling_zoom_and_filmstrip(qapp, cat, loader, thumb_loader, tmp_path):
     assert page.zoom._scale == 1.0
     page.film.setCurrentRow(2)
     assert page.title_lbl.text() == "c.jpg"
+    if hasattr(page, 'shutdown'):
+        page.shutdown()
     page.close()
 
 

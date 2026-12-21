@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import queue
+import weakref
 from collections import OrderedDict
 from pathlib import Path
 
@@ -46,6 +47,22 @@ import core as pc
 import i18n
 import sidecar
 import theme
+
+def weak_slot(obj, method_name: str):
+    """Connect a cross-thread signal to a bound method without keeping obj alive.
+
+    Queued events must never outlive the receiver: if the widget is destroyed
+    while a worker signal is still in flight, Qt aborts in QObject::event.
+    """
+    ref = weakref.ref(obj)
+
+    def slot(*args):
+        target = ref()
+        if target is not None:
+            getattr(target, method_name)(*args)
+
+    return slot
+
 
 _SWAP_AXES = {
     QImageIOHandler.Transformation.TransformationRotate90,

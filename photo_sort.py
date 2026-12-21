@@ -471,7 +471,8 @@ class DupPage(QWidget):
         self._timer.timeout.connect(self._reload_current)
         self._build()
         self._shortcuts()
-        self.mw.loader.loaded.connect(self._on_loaded)
+        if getattr(self.mw, "loader", None) is not None:
+            self.mw.loader.loaded.connect(ui_common.weak_slot(self, "_on_loaded"))
 
     def _build(self):
         lay = QVBoxLayout(self)
@@ -720,7 +721,11 @@ class DupPage(QWidget):
         if self._current is not None:
             self._timer.start(150)
 
+    def shutdown(self) -> None:
+        self._timer.stop()
+
     def reset(self):
+        self._timer.stop()
         if self.w is not None and self.w.isRunning():
             self.w.requestInterruption()
             self.w.wait()

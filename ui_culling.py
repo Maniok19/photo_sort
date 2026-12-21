@@ -33,6 +33,7 @@ from PyQt6.QtWidgets import (
 
 import catalog
 import i18n
+import ui_common
 import sidecar
 import theme
 
@@ -202,8 +203,8 @@ class CullingPage(QWidget):
         self._film_items: dict[int, QListWidgetItem] = {}
         self._build()
         self._shortcuts()
-        self.loader.loaded.connect(self._on_loaded)
-        self.thumb_loader.loaded.connect(self._on_thumb_loaded)
+        self.loader.loaded.connect(ui_common.weak_slot(self, "_on_loaded"))
+        self.thumb_loader.loaded.connect(ui_common.weak_slot(self, "_on_thumb_loaded"))
 
     def _build(self):
         lay = QVBoxLayout(self)

@@ -7,124 +7,96 @@ Modes:
   2. Name Normaliser   — Flatten & rename photos to YYYY_MM_DD_ID
   3. Photo Ranker      — Rate photos 1-5 ($) with keyboard shortcuts
 """
+from __future__ import annotations
 
-import sys
+import logging
 import os
-import shutil
-import re
+import queue
+import sys
+from collections import OrderedDict
 from pathlib import Path
-from datetime import datetime
 
-from PyQt6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QPushButton, QLabel, QFileDialog, QStackedWidget,
-    QFrame, QGraphicsDropShadowEffect, QProgressBar, QMessageBox,
+from PIL import Image, ImageOps
+from PyQt6.QtCore import QSettings, QSize, Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtGui import (
+    QColor,
+    QFont,
+    QImage,
+    QImageIOHandler,
+    QImageReader,
+    QKeySequence,
+    QPixmap,
+    QShortcut,
 )
-from PyQt6.QtCore import Qt, QThread, pyqtSignal
-from PyQt6.QtGui import QPixmap, QFont, QKeySequence, QShortcut, QColor
-from PIL import Image, ExifTags
-import imagehash
+from PyQt6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QDialog,
+    QDialogButtonBox,
+    QFileDialog,
+    QFrame,
+    QGraphicsDropShadowEffect,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QSpinBox,
+    QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
 
-# Optional HEIC / HEIF support ────────────────────────────────
-try:
-    from pillow_heif import register_heif_opener
-    register_heif_opener()
-    _HEIC = True
-except ImportError:
-    _HEIC = False
+import core as pc
+
+log = logging.getLogger(__name__)
 
 # ═══════════════════════════════════════════════════════════════
 #  CONFIGURATION
 # ═══════════════════════════════════════════════════════════════
-SUPPORTED_EXT = {".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tiff", ".webp"}
-if _HEIC:
-    SUPPORTED_EXT |= {".heic", ".heif"}
-
-TRASH_DIR = "_photo_sort_trash"
-DUP_THRESHOLD = 5          # pHash hamming-distance threshold
+TRASH_DIR = pc.TRASH_DIR
+DUP_THRESHOLD = pc.DUP_THRESHOLD
 
 # ═══════════════════════════════════════════════════════════════
 #  THEME
 # ═══════════════════════════════════════════════════════════════
-C_BG       = "#0B0B14"
-C_BG2      = "#14141F"
-C_CARD     = "#1A1A2E"
+C_BG = "#0B0B14"
+C_BG2 = "#14141F"
+C_CARD = "#1A1A2E"
 C_CARD_HOV = "#22223A"
-C_ACCENT   = "#7C5CFF"
+C_ACCENT = "#7C5CFF"
 C_ACCENT_L = "#9D7FFF"
 C_ACCENT_D = "#5A3FD6"
-C_TEXT     = "#E8E8F0"
-C_MUTED    = "#8A8AA0"
-C_DANGER   = "#FF4D6D"
+C_TEXT = "#E8E8F0"
+C_MUTED = "#8A8AA0"
+C_DANGER = "#FF4D6D"
 C_DANGER_D = "#C73650"
-C_SUCCESS  = "#4ADE80"
-C_WARNING  = "#FBBF24"
-C_BORDER   = "#2A2A40"
+C_SUCCESS = "#4ADE80"
+C_WARNING = "#FBBF24"
+C_BORDER = "#2A2A40"
 
 # ═══════════════════════════════════════════════════════════════
-#  UTILITY FUNCTIONS
+#  LOGGING
 # ═══════════════════════════════════════════════════════════════
-def get_photo_date(path: Path) -> datetime:
-    """Return the oldest available date from EXIF or file timestamps."""
-    dates: list[datetime] = []
+def setup_logging() -> None:
+    log_dir = Path.home() / ".cache" / "photo_sort"
     try:
-        with Image.open(path) as img:
-            exif = img._getexif()
-            if exif:
-                for tag_id, val in exif.items():
-                    name = ExifTags.TAGS.get(tag_id, tag_id)
-                    if name in ("DateTimeOriginal", "DateTimeDigitized", "DateTime"):
-                        try:
-                            dates.append(
-                                datetime.strptime(str(val), "%Y:%m:%d %H:%M:%S")
-                            )
-                        except (ValueError, TypeError):
-                            pass
-    except Exception:
-        pass
-    st = path.stat()
-    dates.append(datetime.fromtimestamp(st.st_mtime))
-    dates.append(datetime.fromtimestamp(st.st_ctime))
-    return min(dates) if dates else datetime.now()
-
-
-def get_resolution(path: Path) -> tuple[int, int]:
-    try:
-        with Image.open(path) as img:
-            return img.size
-    except Exception:
-        return (0, 0)
-
-
-def find_photos(folder) -> list[Path]:
-    """Recursively find all photos, skipping the trash folder."""
-    folder = Path(folder)
-    photos: list[Path] = []
-    for root, _, files in os.walk(folder):
-        if TRASH_DIR in Path(root).parts:
-            continue
-        for f in files:
-            if Path(f).suffix.lower() in SUPPORTED_EXT:
-                photos.append(Path(root) / f)
-    return photos
-
-
-def ensure_trash(folder) -> Path:
-    trash = Path(folder) / TRASH_DIR
-    trash.mkdir(exist_ok=True)
-    return trash
-
-
-def move_to_trash(filepath, trash_dir: Path):
-    src = Path(filepath)
-    if not src.exists():
-        return
-    dest = trash_dir / src.name
-    n = 1
-    while dest.exists():
-        dest = trash_dir / f"{src.stem}_{n}{src.suffix}"
-        n += 1
-    shutil.move(str(src), str(dest))
+        log_dir.mkdir(parents=True, exist_ok=True)
+        handlers: list[logging.Handler] = [
+            logging.FileHandler(log_dir / "photo_sort.log", encoding="utf-8"),
+            logging.StreamHandler(),
+        ]
+    except OSError:
+        handlers = [logging.StreamHandler()]
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        handlers=handlers,
+    )
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -155,6 +127,9 @@ QPushButton:hover {{
 }}
 QPushButton:pressed {{
     background-color: {C_ACCENT_D};
+}}
+QPushButton:focus {{
+    border: 2px solid {C_ACCENT_L};
 }}
 QPushButton#primary {{
     background-color: {C_ACCENT};
@@ -192,7 +167,150 @@ QProgressBar::chunk {{
     background-color: {C_ACCENT};
     border-radius: 4px;
 }}
+
+QTableWidget {{
+    background-color: {C_CARD};
+    color: {C_TEXT};
+    gridline-color: {C_BORDER};
+    border: 1px solid {C_BORDER};
+    border-radius: 8px;
+}}
+QHeaderView::section {{
+    background-color: {C_BG2};
+    color: {C_MUTED};
+    border: none;
+    padding: 6px;
+}}
+QSpinBox {{
+    background-color: {C_CARD};
+    color: {C_TEXT};
+    border: 1px solid {C_BORDER};
+    border-radius: 6px;
+    padding: 4px 8px;
+}}
 """
+
+
+# ═══════════════════════════════════════════════════════════════
+#  IMAGE LOADING (QImageReader + Pillow fallback)
+# ═══════════════════════════════════════════════════════════════
+_SWAP_AXES = {
+    QImageIOHandler.Transformation.TransformationRotate90,
+    QImageIOHandler.Transformation.TransformationRotate270,
+    QImageIOHandler.Transformation.TransformationFlipAndRotate90,
+    QImageIOHandler.Transformation.TransformationMirrorAndRotate90,
+}
+
+
+def _pil_to_pixmap(im: Image.Image, box_w: int, box_h: int):
+    try:
+        im = ImageOps.exif_transpose(im)
+        im.thumbnail((box_w, box_h), Image.Resampling.LANCZOS)
+        has_alpha = im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info
+        im = im.convert("RGBA" if has_alpha else "RGB")
+        w, h = im.size
+        raw = im.tobytes("raw", "RGBA" if has_alpha else "RGB")
+        fmt = (
+            QImage.Format.Format_RGBA8888
+            if has_alpha
+            else QImage.Format.Format_RGB888
+        )
+        bpl = w * (4 if has_alpha else 3)
+        q = QImage(raw, w, h, bpl, fmt).copy()
+        if q.isNull():
+            return None, None, "decode failed"
+        return QPixmap.fromImage(q), (w, h), ""
+    except Exception as exc:  # pragma: no cover - corrupt files
+        return None, None, str(exc)
+
+
+def load_pixmap_sync(path, box_w: int, box_h: int):
+    """Load a scaled, EXIF-oriented pixmap. Returns (pixmap, dims, error)."""
+    path = Path(path)
+    if not path.exists():
+        return None, None, "File not found"
+    box_w = max(1, int(box_w))
+    box_h = max(1, int(box_h))
+    ext = path.suffix.lower()
+    if ext in (".heic", ".heif"):
+        if not pc.HEIC_SUPPORTED:
+            return None, None, "HEIC unsupported (pillow-heif missing)"
+        try:
+            with Image.open(path) as im:
+                return _pil_to_pixmap(im, box_w, box_h)
+        except Exception as exc:
+            return None, None, str(exc)
+    if ext in (".png", ".webp"):
+        try:
+            with Image.open(path) as im:
+                orient = im.getexif().get(274, 1)
+                if orient not in (None, 1):
+                    return _pil_to_pixmap(im, box_w, box_h)
+        except Exception:
+            pass
+    reader = QImageReader(str(path))
+    reader.setAutoTransform(True)
+    if not reader.canRead():
+        return None, None, reader.errorString() or "Unsupported image format"
+    w, h = reader.size().width(), reader.size().height()
+    if w > 0 and h > 0:
+        swap = reader.transformation() in _SWAP_AXES
+        bw, bh = (box_h, box_w) if swap else (box_w, box_h)
+        scale = min(bw / w, bh / h)
+        if scale < 1.0:
+            reader.setScaledSize(
+                QSize(max(1, round(w * scale)), max(1, round(h * scale)))
+            )
+    img = reader.read()
+    if img.isNull():
+        return None, None, reader.errorString() or "Failed to load"
+    return QPixmap.fromImage(img), (img.width(), img.height()), ""
+
+
+class ImageLoader(QThread):
+    """Background image loader with a small LRU cache and generation tokens."""
+
+    loaded = pyqtSignal(int, str, object, object, str)
+
+    def __init__(self, max_cache: int = 8):
+        super().__init__()
+        self._queue: queue.Queue = queue.Queue()
+        self._cache: OrderedDict = OrderedDict()
+        self._max_cache = max_cache
+        self._stop = False
+
+    def request(self, path, box_w: int, box_h: int, generation: int) -> None:
+        self._queue.put((str(path), int(box_w), int(box_h), int(generation)))
+
+    def stop(self) -> None:
+        self._stop = True
+        self._queue.put(None)
+
+    def run(self) -> None:  # pragma: no cover - exercised via UI smoke tests
+        while not self._stop:
+            item = self._queue.get()
+            if item is None:
+                break
+            path, bw, bh, gen = item
+            if self._stop:
+                break
+            try:
+                mtime = os.stat(path).st_mtime_ns
+            except OSError:
+                mtime = 0
+            key = (path, mtime, bw, bh)
+            cached = self._cache.get(key)
+            if cached is not None:
+                self._cache.move_to_end(key)
+                pm, dims, err = cached
+                self.loaded.emit(gen, path, pm, dims, err)
+                continue
+            pm, dims, err = load_pixmap_sync(path, bw, bh)
+            if pm is not None:
+                self._cache[key] = (pm, dims, err)
+                if len(self._cache) > self._max_cache:
+                    self._cache.popitem(last=False)
+            self.loaded.emit(gen, path, pm, dims, err)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -200,97 +318,104 @@ QProgressBar::chunk {{
 # ═══════════════════════════════════════════════════════════════
 class DupWorker(QThread):
     """Detect duplicate / similar photos via perceptual hashing."""
-    progress = pyqtSignal(int, int)
-    done = pyqtSignal(list)
 
-    def __init__(self, folder):
+    progress = pyqtSignal(int, int)
+    done = pyqtSignal(list, int, int)  # groups, errors, total photos
+    error = pyqtSignal(str)
+
+    def __init__(self, folder, threshold: int = DUP_THRESHOLD):
         super().__init__()
         self.folder = folder
+        self.threshold = threshold
 
-    def run(self):
-        photos = find_photos(self.folder)
-        total = len(photos)
-        hashes: dict[Path, imagehash.ImageHash] = {}
-        for i, p in enumerate(photos):
-            self.progress.emit(i, total)
+    def run(self) -> None:
+        cache = None
+        try:
+            photos = pc.find_photos(self.folder)
+            total = len(photos)
             try:
-                with Image.open(p) as img:
-                    hashes[p] = imagehash.phash(img)
-            except Exception:
-                continue
-
-        paths = list(hashes)
-        used: set[Path] = set()
-        groups: list[list[Path]] = []
-        for i, a in enumerate(paths):
-            if a in used:
-                continue
-            grp = [a]
-            for b in paths[i + 1:]:
-                if b in used:
-                    continue
-                try:
-                    if hashes[a] - hashes[b] <= DUP_THRESHOLD:
-                        grp.append(b)
-                        used.add(b)
-                except Exception:
-                    continue
-            if len(grp) > 1:
-                groups.append(grp)
-                used.add(a)
-
-        # Flatten groups into consecutive pairs
-        pairs: list[tuple[Path, Path]] = []
-        for grp in groups:
-            base = grp[0]
-            for other in grp[1:]:
-                pairs.append((base, other))
-        self.done.emit(pairs)
+                cache = pc.HashCache()
+            except Exception as exc:  # cache is optional
+                log.warning("Hash cache unavailable: %s", exc)
+                cache = None
+            entries, errors = pc.collect_hashes(
+                photos,
+                cache=cache,
+                progress=lambda c, t: self.progress.emit(c, t),
+                should_cancel=self.isInterruptionRequested,
+            )
+            if self.isInterruptionRequested():
+                self.done.emit([], errors, total)
+                return
+            groups_idx = pc.find_duplicate_groups(
+                [e.hash for e in entries], self.threshold
+            )
+            groups = [
+                [entries[i].path for i in group]
+                for group in groups_idx
+                if len(group) > 1
+            ]
+            self.done.emit(groups, errors, total)
+        except Exception as exc:
+            log.exception("Duplicate analysis failed")
+            self.error.emit(str(exc))
+        finally:
+            if cache is not None:
+                cache.close()
 
 
 class NormWorker(QThread):
-    """Flatten photos to root folder and rename to YYYY_MM_DD_ID."""
-    progress = pyqtSignal(int, int, str)
-    done = pyqtSignal(int)
+    """Plan or apply the flatten/rename normalisation."""
+
+    progress = pyqtSignal(int, int)
+    planned = pyqtSignal(object)
+    done = pyqtSignal(int, int)  # moved, errors
+    error = pyqtSignal(str)
+
+    def __init__(self, folder, plan=None):
+        super().__init__()
+        self.folder = Path(folder)
+        self.plan = plan
+
+    def run(self) -> None:
+        try:
+            if self.plan is None:
+                plan = pc.plan_normalization(
+                    self.folder,
+                    progress=lambda c, t: self.progress.emit(c, t),
+                    should_cancel=self.isInterruptionRequested,
+                )
+                if self.isInterruptionRequested():
+                    return
+                self.planned.emit(plan)
+            else:
+                moved, errors, _ = pc.apply_normalization(
+                    self.plan,
+                    self.folder,
+                    progress=lambda c, t: self.progress.emit(c, t),
+                    should_cancel=self.isInterruptionRequested,
+                )
+                self.done.emit(moved, errors)
+        except Exception as exc:
+            log.exception("Normalisation failed")
+            self.error.emit(str(exc))
+
+
+class UndoWorker(QThread):
+    done = pyqtSignal(int, int)
+    error = pyqtSignal(str)
 
     def __init__(self, folder):
         super().__init__()
         self.folder = Path(folder)
 
-    def run(self):
-        photos = find_photos(self.folder)
-        total = len(photos)
-        if not photos:
-            self.done.emit(0)
-            return
-
-        dated: list[tuple[Path, datetime]] = []
-        for i, p in enumerate(photos):
-            self.progress.emit(i, total * 2, f"Reading metadata: {p.name}")
-            dated.append((p, get_photo_date(p)))
-
-        dated.sort(key=lambda x: x[1])
-
-        used: set[str] = set()
-        for i, (p, dt) in enumerate(dated, 1):
-            self.progress.emit(total + i, total * 2, f"Renaming: {p.name}")
-            ds = dt.strftime("%Y_%m_%d")
-            n = 1
-            while True:
-                name = f"{ds}_{n}{p.suffix}"
-                dest = self.folder / name
-                if str(dest) not in used and not dest.exists():
-                    break
-                n += 1
-            used.add(str(dest))
-            try:
-                if p.parent != self.folder:
-                    shutil.move(str(p), str(dest))
-                elif p != dest:
-                    p.rename(dest)
-            except Exception as e:
-                print(f"Error renaming {p}: {e}")
-        self.done.emit(total)
+    def run(self) -> None:
+        try:
+            done, errors = pc.undo_last_normalization(self.folder)
+            self.done.emit(done, errors)
+        except Exception as exc:
+            log.exception("Undo failed")
+            self.error.emit(str(exc))
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -303,6 +428,7 @@ class ModeButton(QPushButton):
         super().__init__()
         self.setFixedHeight(72)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._active = False
 
         lay = QHBoxLayout(self)
@@ -407,22 +533,24 @@ class ImageCard(QFrame):
         shadow.setOffset(0, 3)
         self.setGraphicsEffect(shadow)
 
-    def set_image(self, path):
-        pm = QPixmap(str(path))
-        if pm.isNull():
+    def show_loading(self, path: Path) -> None:
+        self.img.setPixmap(QPixmap())
+        self.img.setText("Loading…")
+        self.info.setText(path.name)
+
+    def set_result(self, pm, dims, err: str, path: Path) -> None:
+        if pm is None:
+            self.img.setPixmap(QPixmap())
             self.img.setText("Failed to load")
-            self.info.setText("")
+            self.info.setText(f"{path.name}  |  {err}" if err else path.name)
             return
-        sz = self.img.size()
-        if sz.width() > 0 and sz.height() > 0:
-            pm = pm.scaled(
-                sz,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
+        self.img.setText("")
         self.img.setPixmap(pm)
-        w, h = get_resolution(path)
-        mb = path.stat().st_size / (1024 * 1024)
+        w, h = dims or (0, 0)
+        try:
+            mb = path.stat().st_size / (1024 * 1024)
+        except OSError:
+            mb = 0.0
         self.info.setText(f"{w}\u00d7{h}  |  {mb:.1f} MB  |  {path.name}")
 
     def clear(self):
@@ -459,17 +587,62 @@ class WelcomePage(QWidget):
         lay.addWidget(s)
 
 
+class NormPreviewDialog(QDialog):
+    """Mandatory dry-run preview of the normalisation plan."""
+
+    def __init__(self, plan, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Normalisation preview")
+        self.resize(900, 600)
+        lay = QVBoxLayout(self)
+        changes = [e for e in plan if not e.already_named]
+        skipped = len(plan) - len(changes)
+        lay.addWidget(
+            QLabel(
+                f"{len(changes)} file(s) will be moved/renamed; "
+                f"{skipped} already normalised."
+            )
+        )
+        table = QTableWidget(len(changes), 2)
+        table.setHorizontalHeaderLabels(["Current path", "New path"])
+        table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        for row, entry in enumerate(changes):
+            table.setItem(row, 0, QTableWidgetItem(str(entry.src)))
+            table.setItem(row, 1, QTableWidgetItem(str(entry.dest)))
+        lay.addWidget(table, 1)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        ok.setText("Apply")
+        ok.setEnabled(bool(changes))
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+
 class DupPage(QWidget):
-    """Duplicate Deleter — compare pairs side-by-side and remove dupes."""
+    """Duplicate Deleter — group view with keep/delete actions."""
 
     def __init__(self, mw: "MainWindow"):
         super().__init__()
         self.mw = mw
-        self.pairs: list[tuple[Path, Path]] = []
-        self.idx = 0
+        self.groups: list[list[Path]] = []
+        self.gidx = 0
+        self.midx = 0
         self.w: DupWorker | None = None
+        self._gen = 0
+        self._current: tuple[Path, Path] | None = None
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._reload_current)
         self._build()
         self._shortcuts()
+        self.mw.loader.loaded.connect(self._on_loaded)
 
     # ── UI ────────────────────────────────────────────────────
     def _build(self):
@@ -477,7 +650,6 @@ class DupPage(QWidget):
         lay.setContentsMargins(32, 24, 32, 24)
         lay.setSpacing(16)
 
-        # Header
         h = QHBoxLayout()
         hv = QVBoxLayout()
         hv.setSpacing(4)
@@ -489,6 +661,25 @@ class DupPage(QWidget):
         hv.addWidget(self.sub)
         h.addLayout(hv)
         h.addStretch()
+
+        th_lbl = QLabel("Threshold")
+        th_lbl.setStyleSheet(f"color: {C_MUTED}; font-size: 12px;")
+        h.addWidget(th_lbl)
+        self.thresh = QSpinBox()
+        self.thresh.setRange(0, pc.MAX_THRESHOLD)
+        self.thresh.setValue(
+            int(QSettings("photo_sort", "photo_sort").value(
+                "duplicates/threshold", DUP_THRESHOLD
+            ))
+        )
+        self.thresh.setToolTip("pHash Hamming-distance threshold (0–10)")
+        self.thresh.valueChanged.connect(
+            lambda v: QSettings("photo_sort", "photo_sort").setValue(
+                "duplicates/threshold", int(v)
+            )
+        )
+        h.addWidget(self.thresh)
+
         self.cnt = QLabel("")
         self.cnt.setStyleSheet(
             f"color: {C_MUTED}; font-size: 14px; font-weight: 600;"
@@ -500,38 +691,38 @@ class DupPage(QWidget):
         self.prog.setVisible(False)
         lay.addWidget(self.prog)
 
-        # Comparison area
         self.cmp = QWidget()
         cl = QHBoxLayout(self.cmp)
         cl.setSpacing(16)
-        self.left = ImageCard("\u25c0 LEFT")
-        self.right = ImageCard("RIGHT \u25b6")
+        self.left = ImageCard("\u2605 BEST")
+        self.right = ImageCard("DUPLICATE")
         cl.addWidget(self.left, 1)
         cl.addWidget(self.right, 1)
         lay.addWidget(self.cmp, 1)
 
-        # Action buttons
         bl = QHBoxLayout()
         bl.setSpacing(10)
-
-        self.b_dl = QPushButton("\U0001F5D1  Delete Left\n[\u2190]")
-        self.b_dl.setObjectName("danger")
-        self.b_kb = QPushButton("\u2713  Keep Both\n[B]")
-        self.b_dr = QPushButton("Delete Right  \U0001F5D1\n[\u2192]")
+        self.b_prev = QPushButton("\u2191 Previous")
+        self.b_prev.setObjectName("ghost")
+        self.b_kb = QPushButton("\u2713 Keep Best\n[K]")
+        self.b_kb.setObjectName("primary")
+        self.b_ka = QPushButton("Keep All\n[B]")
+        self.b_dr = QPushButton("Delete This \U0001F5D1\n[\u2192]")
         self.b_dr.setObjectName("danger")
-        self.b_db = QPushButton("\U0001F5D1  Delete Both\n[D]")
-        self.b_db.setObjectName("danger")
-
-        for b in (self.b_dl, self.b_kb, self.b_dr, self.b_db):
+        self.b_dg = QPushButton("\U0001F5D1 Delete Group\n[D]")
+        self.b_dg.setObjectName("danger")
+        for b in (self.b_prev, self.b_kb, self.b_ka, self.b_dr, self.b_dg):
             b.setFixedHeight(52)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             bl.addWidget(b, 1)
         lay.addLayout(bl)
 
-        self.b_dl.clicked.connect(lambda: self._act("left"))
-        self.b_kb.clicked.connect(lambda: self._act("keep"))
-        self.b_dr.clicked.connect(lambda: self._act("right"))
-        self.b_db.clicked.connect(lambda: self._act("both"))
+        self.b_prev.clicked.connect(self.prev)
+        self.b_kb.clicked.connect(self.keep_best)
+        self.b_ka.clicked.connect(self.keep_all)
+        self.b_dr.clicked.connect(self.delete_right)
+        self.b_dg.clicked.connect(self.delete_group)
 
         self.empty = QLabel("")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -540,96 +731,226 @@ class DupPage(QWidget):
         lay.addWidget(self.empty)
 
     def _shortcuts(self):
-        QShortcut(QKeySequence(Qt.Key.Key_Left), self,
-                  activated=lambda: self._act("left"))
+        QShortcut(QKeySequence(Qt.Key.Key_Up), self, activated=self.prev)
+        QShortcut(QKeySequence(Qt.Key.Key_Left), self, activated=self.prev)
+        QShortcut(QKeySequence(Qt.Key.Key_K), self, activated=self.keep_best)
+        QShortcut(QKeySequence(Qt.Key.Key_B), self, activated=self.keep_all)
         QShortcut(QKeySequence(Qt.Key.Key_Right), self,
-                  activated=lambda: self._act("right"))
-        QShortcut(QKeySequence(Qt.Key.Key_B), self,
-                  activated=lambda: self._act("keep"))
+                  activated=self.delete_right)
         QShortcut(QKeySequence(Qt.Key.Key_D), self,
-                  activated=lambda: self._act("both"))
+                  activated=self.delete_group)
 
     # ── logic ─────────────────────────────────────────────────
+    def is_busy(self) -> bool:
+        return self.w is not None and self.w.isRunning()
+
     def start(self):
         folder = self.mw.current_folder
-        if not folder:
+        if not folder or self.is_busy():
             return
-        if self.w and self.w.isRunning():
-            return
-        self.pairs = []
-        self.idx = 0
+        self.groups = []
+        self.gidx = 0
+        self.midx = 0
+        self._current = None
+        self._gen += 1
         self.prog.setVisible(True)
         self.prog.setValue(0)
         self.cmp.setVisible(False)
         self.empty.setVisible(False)
+        self.cnt.setText("")
         self.sub.setText("Analyzing photos for duplicates...")
 
-        self.w = DupWorker(folder)
+        self.w = DupWorker(folder, threshold=self.thresh.value())
         self.w.progress.connect(
             lambda c, t: self.prog.setValue(int(c / max(t, 1) * 100))
         )
         self.w.done.connect(self._done)
+        self.w.error.connect(self._error)
         self.w.start()
 
-    def _done(self, pairs):
+    def _error(self, msg: str):
         self.prog.setVisible(False)
-        self.pairs = pairs
-        self.idx = 0
-        if not pairs:
+        self.sub.setText(f"Analysis failed: {msg}")
+        self.empty.setText(f"Error: {msg}")
+        self.empty.setVisible(True)
+
+    def _done(self, groups, errors: int, total: int):
+        self.prog.setVisible(False)
+        folder = self.mw.current_folder
+        kept = pc.load_kept(folder) if folder else set()
+        groups = [g for g in groups if pc.group_signature(g) not in kept]
+        self.groups = groups
+        self.gidx = 0
+        self.midx = 0
+        if total == 0:
+            self.cmp.setVisible(False)
+            self.empty.setText("No photos found.")
+            self.empty.setVisible(True)
+            self.sub.setText("No photos found in this folder.")
+            return
+        if not groups:
             self.cmp.setVisible(False)
             self.empty.setText("\u2713 No duplicates found!")
             self.empty.setVisible(True)
-            self.sub.setText("No duplicate photos detected.")
+            suffix = f" ({errors} unreadable)" if errors else ""
+            self.sub.setText(f"No duplicate photos detected{suffix}.")
             return
         self.cmp.setVisible(True)
-        self.sub.setText(f"Found {len(pairs)} duplicate pair(s)")
+        self.empty.setVisible(False)
+        suffix = f" ({errors} unreadable)" if errors else ""
+        self.sub.setText(f"Found {len(groups)} duplicate group(s){suffix}")
         self._show()
 
+    def _existing_group(self) -> list[Path]:
+        if self.gidx >= len(self.groups):
+            return []
+        return [p for p in self.groups[self.gidx] if p.exists()]
+
     def _show(self):
-        while self.idx < len(self.pairs):
-            l, r = self.pairs[self.idx]
-            if l.exists() and r.exists():
-                self.left.set_image(l)
-                self.right.set_image(r)
-                self.cnt.setText(f"Pair {self.idx + 1} / {len(self.pairs)}")
-                return
-            self.idx += 1
+        while self.gidx < len(self.groups):
+            group = self._existing_group()
+            if len(group) < 2:
+                self.gidx += 1
+                self.midx = 0
+                continue
+            guardian = pc.choose_guardian(group)
+            others = [p for p in group if p != guardian]
+            if not others:
+                self.gidx += 1
+                self.midx = 0
+                continue
+            if self.midx >= len(others):
+                self.midx = 0
+            self._current = (guardian, others[self.midx])
+            self.cnt.setText(
+                f"Group {self.gidx + 1}/{len(self.groups)} — "
+                f"{self.midx + 1}/{len(others)}"
+            )
+            self._request_images(guardian, others[self.midx])
+            return
         self.cmp.setVisible(False)
         self.empty.setText("\u2713 All duplicates reviewed!")
         self.empty.setVisible(True)
-        self.sub.setText("All pairs processed.")
+        self.cnt.setText("")
+        self.sub.setText("All groups processed.")
+        self._current = None
 
-    def _act(self, action: str):
-        if self.idx >= len(self.pairs):
+    def _request_images(self, left: Path, right: Path):
+        self._gen += 1
+        gen = self._gen
+        size = self.left.img.size()
+        bw, bh = max(1, size.width()), max(1, size.height())
+        self.left.show_loading(left)
+        self.right.show_loading(right)
+        self.mw.loader.request(left, bw, bh, gen)
+        self.mw.loader.request(right, bw, bh, gen)
+
+    def _on_loaded(self, gen: int, path: str, pm, dims, err: str):
+        if gen != self._gen or self._current is None:
             return
-        l, r = self.pairs[self.idx]
-        trash = ensure_trash(self.mw.current_folder)
-        if action == "left":
-            move_to_trash(l, trash)
-        elif action == "right":
-            move_to_trash(r, trash)
-        elif action == "both":
-            move_to_trash(l, trash)
-            move_to_trash(r, trash)
-        self.idx += 1
+        left, right = self._current
+        if path == str(left):
+            self.left.set_result(pm, dims, err, left)
+        elif path == str(right):
+            self.right.set_result(pm, dims, err, right)
+
+    def _reload_current(self):
+        if self._current is not None:
+            self._request_images(*self._current)
+
+    def _trash(self, paths):
+        if not paths:
+            return
+        trash = pc.ensure_trash(self.mw.current_folder)
+        for p in paths:
+            try:
+                pc.move_to_trash(p, trash)
+            except OSError as exc:
+                log.error("Trash failed %s: %s", p, exc)
+
+    def _advance_group(self):
+        self.gidx += 1
+        self.midx = 0
+        self._show()
+
+    def keep_best(self):
+        group = self._existing_group()
+        if len(group) < 2:
+            return
+        guardian = pc.choose_guardian(group)
+        self._trash([p for p in group if p != guardian])
+        self._advance_group()
+
+    def keep_all(self):
+        group = self._existing_group()
+        if len(group) < 2:
+            return
+        folder = self.mw.current_folder
+        kept = pc.load_kept(folder)
+        kept.add(pc.group_signature(group))
+        pc.save_kept(folder, kept)
+        self._advance_group()
+
+    def delete_right(self):
+        if self._current is None:
+            return
+        _, right = self._current
+        self._trash([right])
+        if self.gidx < len(self.groups):
+            self.groups[self.gidx] = [
+                p for p in self.groups[self.gidx] if p != right
+            ]
+        self._show()
+
+    def delete_group(self):
+        group = self._existing_group()
+        if not group:
+            return
+        self._trash(group)
+        self._advance_group()
+
+    def prev(self):
+        if self.gidx == 0:
+            if self.midx > 0:
+                self.midx -= 1
+                self._show()
+            return
+        self.gidx -= 1
+        self.midx = 0
         self._show()
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        if self.idx < len(self.pairs):
-            l, r = self.pairs[self.idx]
-            if l.exists() and r.exists():
-                self.left.set_image(l)
-                self.right.set_image(r)
+        if self._current is not None:
+            self._timer.start(150)
+
+    def reset(self):
+        if self.w is not None and self.w.isRunning():
+            self.w.requestInterruption()
+            self.w.wait()
+        self.groups = []
+        self.gidx = 0
+        self.midx = 0
+        self._current = None
+        self._gen += 1
+        self.prog.setVisible(False)
+        self.cmp.setVisible(False)
+        self.empty.setVisible(False)
+        self.cnt.setText("")
+        self.sub.setText("Select this mode to start analysis")
+        self.left.clear()
+        self.right.clear()
 
 
 class NormPage(QWidget):
-    """Name Normaliser — flatten & rename to YYYY_MM_DD_ID."""
+    """Name Normaliser — preview, apply, manifest and undo."""
 
     def __init__(self, mw: "MainWindow"):
         super().__init__()
         self.mw = mw
         self.w: NormWorker | None = None
+        self.undo_w: UndoWorker | None = None
+        self.plan = None
         self._build()
 
     def _build(self):
@@ -646,19 +967,31 @@ class NormPage(QWidget):
             "This will:\n"
             "  \u2022  Flatten all photos to the root folder level\n"
             "  \u2022  Read EXIF metadata to find the oldest date\n"
-            "  \u2022  Rename every photo to  YYYY_MM_DD_ID"
+            "  \u2022  Rename every photo to  YYYY_MM_DD_ID\n"
+            "  \u2022  Show a preview before applying; an undo manifest is written"
         )
-        desc.setStyleSheet(
-            f"font-size: 15px; color: {C_MUTED};"
-        )
+        desc.setStyleSheet(f"font-size: 15px; color: {C_MUTED};")
         lay.addWidget(desc)
 
-        self.btn = QPushButton("Start Normalisation")
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        self.btn = QPushButton("Preview & Normalise")
         self.btn.setObjectName("primary")
         self.btn.setFixedSize(260, 52)
         self.btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.btn.clicked.connect(self.start)
-        lay.addWidget(self.btn, alignment=Qt.AlignmentFlag.AlignCenter)
+        row.addWidget(self.btn)
+
+        self.undo_btn = QPushButton("Undo Last")
+        self.undo_btn.setObjectName("ghost")
+        self.undo_btn.setFixedSize(160, 52)
+        self.undo_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.undo_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.undo_btn.clicked.connect(self.undo)
+        row.addWidget(self.undo_btn)
+        row.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addLayout(row)
 
         self.prog = QProgressBar()
         self.prog.setVisible(False)
@@ -675,69 +1008,171 @@ class NormPage(QWidget):
             f"color: {C_SUCCESS}; font-size: 16px; font-weight: 600;"
         )
         self.res.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.res.setWordWrap(True)
         lay.addWidget(self.res)
+
+    def is_busy(self) -> bool:
+        return (self.w is not None and self.w.isRunning()) or (
+            self.undo_w is not None and self.undo_w.isRunning()
+        )
 
     def start(self):
         folder = self.mw.current_folder
-        if not folder:
-            return
-        if self.w and self.w.isRunning():
-            return
-        reply = QMessageBox.question(
-            self, "Confirm",
-            "This will rename and move all photos in the folder.\nContinue?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        )
-        if reply != QMessageBox.StandardButton.Yes:
+        if not folder or self.is_busy():
             return
         self.btn.setVisible(False)
+        self.undo_btn.setEnabled(False)
         self.prog.setVisible(True)
-        self.st.setText("Processing...")
+        self.prog.setValue(0)
+        self.st.setText("Reading metadata...")
         self.res.setText("")
-
+        self.plan = None
         self.w = NormWorker(folder)
         self.w.progress.connect(self._prog)
-        self.w.done.connect(self._done)
+        self.w.planned.connect(self._planned)
+        self.w.error.connect(self._error)
         self.w.start()
 
-    def _prog(self, c, t, msg):
+    def _prog(self, c: int, t: int):
         self.prog.setValue(int(c / max(t, 1) * 100))
-        self.st.setText(msg)
 
-    def _done(self, n):
+    def _planned(self, plan):
         self.prog.setVisible(False)
         self.st.setText("")
-        if n == 0:
+        if not plan:
             self.res.setText("No photos found.")
             self.res.setStyleSheet(
                 f"color: {C_WARNING}; font-size: 16px; font-weight: 600;"
             )
+            self.btn.setVisible(True)
+            self.undo_btn.setEnabled(True)
+            return
+        if all(entry.already_named for entry in plan):
+            self.res.setText("Nothing to change — everything is already normalised.")
+            self.res.setStyleSheet(
+                f"color: {C_WARNING}; font-size: 16px; font-weight: 600;"
+            )
+            self.btn.setVisible(True)
+            self.undo_btn.setEnabled(True)
+            return
+        dialog = NormPreviewDialog(plan, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            self.st.setText("Cancelled.")
+            self.btn.setVisible(True)
+            self.undo_btn.setEnabled(True)
+            return
+        self.plan = plan
+        self.btn.setVisible(False)
+        self.prog.setVisible(True)
+        self.prog.setValue(0)
+        self.st.setText("Applying...")
+        old = self.w
+        if old is not None and old.isRunning():
+            old.wait()
+        self.w = NormWorker(self.mw.current_folder, plan=plan)
+        self.w.progress.connect(self._prog)
+        self.w.done.connect(self._done)
+        self.w.error.connect(self._error)
+        self.w.start()
+
+    def _done(self, moved: int, errors: int):
+        self.prog.setVisible(False)
+        self.st.setText("")
+        self.btn.setVisible(True)
+        self.btn.setText("Preview & Normalise")
+        self.undo_btn.setEnabled(True)
+        if errors:
+            self.res.setText(
+                f"Normalised {moved} photo(s), {errors} failed."
+            )
+            self.res.setStyleSheet(
+                f"color: {C_WARNING}; font-size: 16px; font-weight: 600;"
+            )
+        elif moved == 0:
+            self.res.setText("Nothing to change.")
+            self.res.setStyleSheet(
+                f"color: {C_WARNING}; font-size: 16px; font-weight: 600;"
+            )
         else:
-            self.res.setText(f"\u2713 Successfully normalised {n} photos!")
+            self.res.setText(
+                f"\u2713 Successfully normalised {moved} photos!"
+            )
             self.res.setStyleSheet(
                 f"color: {C_SUCCESS}; font-size: 16px; font-weight: 600;"
             )
+
+    def _error(self, msg: str):
+        self.prog.setVisible(False)
+        self.st.setText("")
         self.btn.setVisible(True)
-        self.btn.setText("Run Again")
+        self.undo_btn.setEnabled(True)
+        self.res.setText(f"Error: {msg}")
+        self.res.setStyleSheet(
+            f"color: {C_DANGER}; font-size: 16px; font-weight: 600;"
+        )
+
+    def undo(self):
+        folder = self.mw.current_folder
+        if not folder or self.is_busy():
+            return
+        self.undo_btn.setEnabled(False)
+        self.st.setText("Undoing last normalisation...")
+        self.undo_w = UndoWorker(folder)
+        self.undo_w.done.connect(self._undo_done)
+        self.undo_w.error.connect(self._error)
+        self.undo_w.start()
+
+    def _undo_done(self, done: int, errors: int):
+        self.undo_btn.setEnabled(True)
+        self.st.setText("")
+        if errors:
+            self.res.setText(f"Restored {done} file(s), {errors} failed.")
+            self.res.setStyleSheet(
+                f"color: {C_WARNING}; font-size: 16px; font-weight: 600;"
+            )
+        else:
+            self.res.setText(f"\u2713 Restored {done} file(s).")
+            self.res.setStyleSheet(
+                f"color: {C_SUCCESS}; font-size: 16px; font-weight: 600;"
+            )
+
+    def reset(self):
+        if self.w is not None and self.w.isRunning():
+            self.w.requestInterruption()
+            self.w.wait()
+        if self.undo_w is not None and self.undo_w.isRunning():
+            self.undo_w.wait()
+        self.plan = None
+        self.prog.setVisible(False)
+        self.st.setText("")
+        self.res.setText("")
+        self.btn.setVisible(True)
+        self.btn.setText("Preview & Normalise")
+        self.undo_btn.setEnabled(True)
 
 
 class RankPage(QWidget):
-    """Photo Ranker — rate photos 1-5 ($) with instant keyboard shortcuts."""
+    """Photo Ranker — rate photos 1-5 ($), 0 clears, arrows navigate."""
 
     def __init__(self, mw: "MainWindow"):
         super().__init__()
         self.mw = mw
         self.photos: list[Path] = []
         self.idx = 0
+        self._gen = 0
+        self._current: Path | None = None
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._reload_current)
         self._build()
         self._shortcuts()
+        self.mw.loader.loaded.connect(self._on_loaded)
 
     def _build(self):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(32, 24, 32, 24)
         lay.setSpacing(16)
 
-        # Header
         h = QHBoxLayout()
         hv = QVBoxLayout()
         hv.setSpacing(4)
@@ -745,7 +1180,7 @@ class RankPage(QWidget):
         title.setStyleSheet("font-size: 26px; font-weight: 800;")
         hv.addWidget(title)
         self.sub = QLabel(
-            "Press  1  2  3  4  5  to rate   |   \u2190 previous   |   \u2192 skip"
+            "Press  1-5  to rate   |   0 clear   |   \u2190 previous   |   \u2192 skip"
         )
         self.sub.setStyleSheet(f"color: {C_MUTED}; font-size: 14px;")
         hv.addWidget(self.sub)
@@ -763,10 +1198,8 @@ class RankPage(QWidget):
             f"color: {C_WARNING}; font-size: 16px; font-weight: 700;"
         )
         h.addWidget(self.cur_rating)
-
         lay.addLayout(h)
 
-        # Image display
         self.img = QLabel()
         self.img.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.img.setStyleSheet(
@@ -780,7 +1213,6 @@ class RankPage(QWidget):
         self.info.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(self.info)
 
-        # Rating buttons 1-5
         rl = QHBoxLayout()
         rl.setSpacing(10)
         self.rbtns: list[QPushButton] = []
@@ -788,24 +1220,26 @@ class RankPage(QWidget):
             b = QPushButton(f"{'$' * i}\n[{i}]")
             b.setFixedHeight(56)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             b.clicked.connect(lambda _, r=i: self.rate(r))
             rl.addWidget(b)
             self.rbtns.append(b)
         lay.addLayout(rl)
 
-        # Navigation
         nl = QHBoxLayout()
         nl.setSpacing(10)
         self.bprev = QPushButton("\u2190 Previous")
         self.bprev.setObjectName("ghost")
         self.bprev.setFixedHeight(44)
         self.bprev.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.bprev.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.bprev.clicked.connect(self.prev)
 
         self.bskip = QPushButton("Skip \u2192")
         self.bskip.setObjectName("ghost")
         self.bskip.setFixedHeight(44)
         self.bskip.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.bskip.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.bskip.clicked.connect(self.next)
 
         nl.addWidget(self.bprev)
@@ -823,27 +1257,31 @@ class RankPage(QWidget):
         for i in range(1, 6):
             QShortcut(QKeySequence(str(i)), self,
                       activated=lambda r=i: self.rate(r))
+        QShortcut(QKeySequence("0"), self, activated=lambda: self.rate(0))
         QShortcut(QKeySequence(Qt.Key.Key_Left), self, activated=self.prev)
         QShortcut(QKeySequence(Qt.Key.Key_Right), self, activated=self.next)
 
-    # ── logic ─────────────────────────────────────────────────
     def start(self):
         folder = self.mw.current_folder
         if not folder:
             return
-        self.photos = find_photos(folder)
+        self.photos = pc.find_photos(folder)
         self.idx = 0
+        self._current = None
+        self._gen += 1
         if not self.photos:
             self.img.setVisible(False)
             self.empty.setText("No photos found.")
             self.empty.setVisible(True)
+            self.cnt.setText("")
+            self.cur_rating.setText("")
+            self.info.setText("")
             return
         self.img.setVisible(True)
         self.empty.setVisible(False)
         self._show()
 
     def _show(self):
-        # Skip deleted / missing files
         while self.idx < len(self.photos) and not self.photos[self.idx].exists():
             self.idx += 1
 
@@ -853,75 +1291,59 @@ class RankPage(QWidget):
             self.empty.setVisible(True)
             self.cnt.setText("")
             self.cur_rating.setText("")
+            self.info.setText("")
+            self._current = None
+            self._gen += 1
             return
 
+        self.img.setVisible(True)
+        self.empty.setVisible(False)
         p = self.photos[self.idx]
-        pm = QPixmap(str(p))
-        if pm.isNull():
-            self.img.setText("Failed to load")
-            return
-        sz = self.img.size()
-        if sz.width() > 0 and sz.height() > 0:
-            pm = pm.scaled(
-                sz,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-        self.img.setPixmap(pm)
-        w, h = get_resolution(p)
-        self.info.setText(f"{p.name}  |  {w}\u00d7{h}")
+        self._current = p
+        self._gen += 1
+        gen = self._gen
+        self.img.setPixmap(QPixmap())
+        self.img.setText("Loading…")
+        self.info.setText(p.name)
         self.cnt.setText(f"{self.idx + 1} / {len(self.photos)}")
+        rating = pc.get_rating(p)
+        self.cur_rating.setText(
+            f"Current: {'$' * rating}" if rating else "Not rated"
+        )
+        size = self.img.size()
+        self.mw.loader.request(
+            p, max(1, size.width()), max(1, size.height()), gen
+        )
 
-        m = re.match(r"^(\$+)_", p.stem)
-        if m:
-            self.cur_rating.setText(f"Current: {'$' * len(m.group(1))}")
-        else:
-            self.cur_rating.setText("Not rated")
+    def _on_loaded(self, gen: int, path: str, pm, dims, err: str):
+        if gen != self._gen or self._current is None:
+            return
+        if path != str(self._current):
+            return
+        if pm is None:
+            self.img.setPixmap(QPixmap())
+            self.img.setText("Failed to load")
+            self.info.setText(f"{self._current.name}  |  {err}")
+            return
+        self.img.setText("")
+        self.img.setPixmap(pm)
+        w, h = dims or (0, 0)
+        self.info.setText(f"{self._current.name}  |  {w}\u00d7{h}")
+
+    def _reload_current(self):
+        if self._current is not None and self.img.isVisible():
+            self._show()
 
     def rate(self, n: int):
         if self.idx >= len(self.photos):
             return
         p = self.photos[self.idx]
-        new = self._apply(p, n)
+        if not p.exists():
+            self.next()
+            return
+        new = pc.rate_photo(p, n)
         self.photos[self.idx] = new
         self.next()
-
-    @staticmethod
-    def _apply(path: Path, n: int) -> Path:
-        name = path.stem
-        ext = path.suffix
-        # Strip any existing rating prefix
-        name = re.sub(r"^\$+_", "", name)
-
-        date_re = re.compile(r"\d{4}_\d{2}_\d{2}_\d+")
-        if date_re.search(name):
-            new_name = "$" * n + "_" + name
-        else:
-            dt = get_photo_date(path)
-            new_name = "$" * n + "_" + dt.strftime("%Y_%m_%d") + "_1"
-
-        new_path = path.parent / (new_name + ext)
-        if new_path == path:
-            return path
-
-        c = 1
-        while new_path.exists():
-            if date_re.search(name):
-                base = new_name.rsplit("_", 1)[0]
-                new_name = base + f"_{c}"
-            else:
-                new_name = (
-                    "$" * n + "_" + dt.strftime("%Y_%m_%d") + f"_{c}"
-                )
-            new_path = path.parent / (new_name + ext)
-            c += 1
-
-        try:
-            path.rename(new_path)
-        except Exception as e:
-            print(f"Rename error: {e}")
-            return path
-        return new_path
 
     def next(self):
         if self.idx < len(self.photos):
@@ -935,8 +1357,20 @@ class RankPage(QWidget):
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        if self.photos and self.idx < len(self.photos):
-            self._show()
+        if self._current is not None:
+            self._timer.start(150)
+
+    def reset(self):
+        self.photos = []
+        self.idx = 0
+        self._current = None
+        self._gen += 1
+        self.img.clear()
+        self.img.setVisible(False)
+        self.empty.setVisible(False)
+        self.info.setText("")
+        self.cnt.setText("")
+        self.cur_rating.setText("")
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -948,8 +1382,16 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("photo_sort")
         self.setMinimumSize(1100, 750)
         self.resize(1400, 900)
+        self.setAcceptDrops(True)
+        self.settings = QSettings("photo_sort", "photo_sort")
         self.current_folder: str | None = None
+        self.loader = ImageLoader()
+        self.loader.start()
         self._build()
+        self._shortcuts()
+        last = self.settings.value("last_folder", "")
+        if last and Path(str(last)).is_dir():
+            self._set_folder(str(last))
 
     def _build(self):
         central = QWidget()
@@ -972,7 +1414,6 @@ class MainWindow(QMainWindow):
         sl.setContentsMargins(18, 24, 18, 18)
         sl.setSpacing(14)
 
-        # Logo
         ll = QHBoxLayout()
         li = QLabel("\U0001F5C2\uFE0F")
         li.setStyleSheet("font-size: 26px;")
@@ -984,7 +1425,6 @@ class MainWindow(QMainWindow):
         sl.addLayout(ll)
         sl.addSpacing(8)
 
-        # Folder section
         fl = QLabel("FOLDER")
         fl.setStyleSheet(
             f"font-size: 10px; font-weight: 700; color: {C_MUTED};"
@@ -1000,16 +1440,17 @@ class MainWindow(QMainWindow):
         )
         sl.addWidget(self.folder_lbl)
 
-        bf = QPushButton("\U0001F4C2  Select Folder")
-        bf.setObjectName("primary")
-        bf.setFixedHeight(40)
-        bf.setCursor(Qt.CursorShape.PointingHandCursor)
-        bf.clicked.connect(self._select_folder)
-        sl.addWidget(bf)
+        self.folder_btn = QPushButton("\U0001F4C2  Select Folder")
+        self.folder_btn.setObjectName("primary")
+        self.folder_btn.setFixedHeight(40)
+        self.folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.folder_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.folder_btn.setToolTip("Select a folder (Ctrl+O)")
+        self.folder_btn.clicked.connect(self._select_folder)
+        sl.addWidget(self.folder_btn)
 
         sl.addSpacing(12)
 
-        # Modes section
         mlbl = QLabel("MODES")
         mlbl.setStyleSheet(
             f"font-size: 10px; font-weight: 700; color: {C_MUTED};"
@@ -1020,8 +1461,8 @@ class MainWindow(QMainWindow):
         self.modes: list[ModeButton] = []
         for icon, title, sub, idx in [
             ("\U0001F50D", "Duplicate Deleter", "Find & remove dupes", 1),
-            ("\U0001F4DD", "Name Normaliser",   "Standardize names",   2),
-            ("\u2B50",     "Photo Ranker",      "Rate your photos",    3),
+            ("\U0001F4DD", "Name Normaliser", "Standardize names", 2),
+            ("\u2B50", "Photo Ranker", "Rate your photos", 3),
         ]:
             mb = ModeButton(icon, title, sub)
             mb.clicked.connect(lambda _, i=idx: self._switch(i))
@@ -1049,22 +1490,53 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.rank)      # 3
         ml.addWidget(self.stack, 1)
 
+    def _shortcuts(self):
+        QShortcut(QKeySequence("Ctrl+O"), self, activated=self._select_folder)
+        QShortcut(QKeySequence("Ctrl+1"), self, activated=lambda: self._switch(1))
+        QShortcut(QKeySequence("Ctrl+2"), self, activated=lambda: self._switch(2))
+        QShortcut(QKeySequence("Ctrl+3"), self, activated=lambda: self._switch(3))
+
     # ── actions ───────────────────────────────────────────────
+    def _is_busy(self) -> bool:
+        return self.dup.is_busy() or self.norm.is_busy()
+
     def _select_folder(self):
+        if self._is_busy():
+            QMessageBox.warning(
+                self, "Busy", "A processing task is running. Please wait."
+            )
+            return
         d = QFileDialog.getExistingDirectory(self, "Select Photo Folder")
         if d:
-            self.current_folder = d
-            self.folder_lbl.setText(d)
-            self.folder_lbl.setStyleSheet(
-                f"background-color: {C_CARD}; border-radius: 8px;"
-                f"  padding: 10px; font-size: 12px; color: {C_TEXT};"
-                f"  border: 1px solid {C_ACCENT};"
-            )
+            self._set_folder(d)
+
+    def _set_folder(self, d: str):
+        self.current_folder = d
+        self.folder_lbl.setText(d)
+        self.folder_lbl.setStyleSheet(
+            f"background-color: {C_CARD}; border-radius: 8px;"
+            f"  padding: 10px; font-size: 12px; color: {C_TEXT};"
+            f"  border: 1px solid {C_ACCENT};"
+        )
+        self.settings.setValue("last_folder", d)
+        self.dup.reset()
+        self.norm.reset()
+        self.rank.reset()
+        idx = self.stack.currentIndex()
+        if idx == 1:
+            self.dup.start()
+        elif idx == 3:
+            self.rank.start()
 
     def _switch(self, idx: int):
         if not self.current_folder:
             QMessageBox.warning(
                 self, "No Folder", "Please select a folder first."
+            )
+            return
+        if self._is_busy():
+            QMessageBox.warning(
+                self, "Busy", "A processing task is running. Please wait."
             )
             return
         for i, b in enumerate(self.modes):
@@ -1075,12 +1547,47 @@ class MainWindow(QMainWindow):
         elif idx == 3:
             self.rank.start()
 
+    # ── drag & drop ───────────────────────────────────────────
+    def dragEnterEvent(self, event):
+        mime = event.mimeData()
+        if mime.hasUrls() and any(u.isLocalFile() for u in mime.urls()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):
+        for url in event.mimeData().urls():
+            if url.isLocalFile():
+                path = Path(url.toLocalFile())
+                if path.is_dir():
+                    if self._is_busy():
+                        QMessageBox.warning(
+                            self, "Busy",
+                            "A processing task is running. Please wait.",
+                        )
+                    else:
+                        self._set_folder(str(path))
+                    break
+        event.acceptProposedAction()
+
+    def closeEvent(self, event):
+        for worker in (self.dup.w, self.norm.w, self.norm.undo_w):
+            if worker is not None and worker.isRunning():
+                worker.requestInterruption()
+                worker.wait()
+        self.loader.stop()
+        self.loader.wait()
+        super().closeEvent(event)
+
 
 # ═══════════════════════════════════════════════════════════════
 #  ENTRY POINT
 # ═══════════════════════════════════════════════════════════════
 def main():
+    setup_logging()
     app = QApplication(sys.argv)
+    app.setOrganizationName("photo_sort")
+    app.setApplicationName("photo_sort")
     app.setStyleSheet(STYLE)
     app.setFont(QFont("Segoe UI", 10))
     win = MainWindow()

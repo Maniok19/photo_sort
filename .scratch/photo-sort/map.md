@@ -69,3 +69,7 @@ Carte fermée le 2026-12-20 : les 12 tickets sont résolus, la frontière est vi
 - Tous les findings de l'audit (`C1`–`C8`, `M1`–`M10`) restent dans `photo_sort.py` : cette carte a produit des décisions, pas des correctifs.
 - Les décisions des tickets 08 et 09 reposent sur des défauts adoptés faute de réponse au questionnaire ; à valider avant implémentation.
 - La recherche 03 recommande `numpy` (déjà dépendance transitive d'`imagehash`) pour le repli BLAS ; la dépendance directe n'est pas encore ajoutée au packaging.
+
+## Implémentation (post-clôture)
+
+Remédiation implémentée dans le commit `ed94c07` : `core.py` extrait (sans Qt), `photo_sort.py` réécrit (workers fiables, groupes de doublons, aperçu/undo de normalisation, affichage EXIF/HEIC asynchrone, drag & drop, `QSettings`), `tests/` (21 tests pytest, 0 échec), `pyproject.toml`, CI GitHub Actions, `README.md` réécrit, `LICENSE` MIT, `docs/manual-scenarios.md`. Les findings `C1`–`C8` et `M1`–`M10` sont traités ; les défauts adoptés des tickets 08 et 09 restent overrideables.

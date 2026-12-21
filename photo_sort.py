@@ -41,6 +41,7 @@ from PyQt6.QtWidgets import (
 import catalog
 import core as pc
 import i18n
+import sidecar
 import theme
 import ui_common
 import ui_culling
@@ -1002,6 +1003,8 @@ class SettingsPage(QWidget):
     threshold_changed = pyqtSignal(int)
     migrate_requested = pyqtSignal()
     export_requested = pyqtSignal()
+    xmp_export_requested = pyqtSignal()
+    xmp_import_requested = pyqtSignal()
 
     def __init__(self, mw: "MainWindow"):
         super().__init__()
@@ -1043,6 +1046,15 @@ class SettingsPage(QWidget):
         row.addWidget(self.export_btn)
         row.addStretch()
         lay.addLayout(row)
+        xmp_row = QHBoxLayout()
+        self.xmp_export_btn = QPushButton(i18n.t("settings.xmp_export"))
+        self.xmp_export_btn.clicked.connect(self.xmp_export_requested.emit)
+        xmp_row.addWidget(self.xmp_export_btn)
+        self.xmp_import_btn = QPushButton(i18n.t("settings.xmp_import"))
+        self.xmp_import_btn.clicked.connect(self.xmp_import_requested.emit)
+        xmp_row.addWidget(self.xmp_import_btn)
+        xmp_row.addStretch()
+        lay.addLayout(xmp_row)
         about = QLabel(i18n.t("settings.version"))
         about.setObjectName("muted")
         lay.addWidget(about)
@@ -1194,6 +1206,8 @@ class MainWindow(QMainWindow):
         )
         self.settings_page.migrate_requested.connect(self._migrate_legacy)
         self.settings_page.export_requested.connect(lambda: self.open_export([]))
+        self.settings_page.xmp_export_requested.connect(self.export_xmp_ui)
+        self.settings_page.xmp_import_requested.connect(self.import_xmp_ui)
 
     def _shortcuts(self):
         QShortcut(QKeySequence("Ctrl+O"), self, activated=self._select_folder)
@@ -1404,6 +1418,56 @@ class MainWindow(QMainWindow):
         elif key == "export":
             self.open_export([])
 
+    def export_xmp_ui(self):
+        rows = self.grid.model.rows or self.catalog.query()
+        if not rows:
+            self.show_toast(i18n.t("norm.nothing"))
+            return
+        count = 0
+        skipped = 0
+        for row in rows:
+            photo = Path(row.path)
+            dest = Path(str(photo) + ".xmp")
+            if dest.exists():
+                skipped += 1
+                continue
+            sc, _ = sidecar.read_sidecar(photo)
+            sc = sc or sidecar.Sidecar()
+            try:
+                sidecar.export_xmp(photo, sc, dest)
+                count += 1
+            except OSError:
+                skipped += 1
+        self.show_toast(i18n.t("settings.xmp_export_done", count=count, skipped=skipped))
+
+    def import_xmp_ui(self):
+        rows = self.grid.model.rows or self.catalog.query()
+        if not rows:
+            self.show_toast(i18n.t("norm.nothing"))
+            return
+        session = self.catalog.begin_session("xmp")
+        count = 0
+        for row in rows:
+            xmp = Path(str(row.path) + ".xmp")
+            if not xmp.exists():
+                continue
+            sc = sidecar.import_xmp(xmp)
+            if sc is None:
+                continue
+            self.catalog.set_rating(row.id, sc.rating, session_id=session)
+            self.catalog.set_color(row.id, sc.color, session_id=session)
+            self.catalog.set_favorite(row.id, sc.favorite, session_id=session)
+            if sc.tags:
+                self.catalog.set_tags(row.id, sc.tags, session_id=session)
+            if sc.date:
+                self.catalog.set_date(
+                    row.id, sc.date, sc.date_source or "manual", session_id=session
+                )
+            count += 1
+        self.catalog.end_session(session)
+        self.show_toast(i18n.t("settings.xmp_import_done", count=count))
+        self.on_data_changed()
+
     def open_culling(self, photo_id: int):
         ids = [r.id for r in self.grid.model.rows]
         if not ids:
@@ -1491,6 +1555,8 @@ class MainWindow(QMainWindow):
         event.acceptProposedAction()
 
     def closeEvent(self, event):
+        self.grid.shutdown()
+        self.dup.shutdown()
         for worker in (self.scan_w, self.mig_w, self.exp_w, self.dup.w,
                        self.norm.w, self.norm.undo_w):
             if worker is not None and worker.isRunning():

@@ -534,3 +534,33 @@ def test_mainwindow_scan_and_folder_change(qapp, tmp_path, monkeypatch):
     win.close()
     win.loader.wait()
     win.thumb_loader.wait()
+
+
+def test_mainwindow_xmp_export_and_import(qapp, tmp_path, monkeypatch):
+    monkeypatch.setenv("PHOTO_SORT_CACHE_DIR", str(tmp_path / "cache"))
+    QSettings("photo_sort", "photo_sort").setValue("last_folder", "")
+    root = tmp_path / "photos"
+    p = make_jpeg(root / "a.jpg")
+    win = ps.MainWindow()
+    win._set_folder(str(root))
+    assert wait_until(lambda: win.scan_w is not None and not win.scan_w.isRunning())
+    qapp.processEvents()
+    row = win.grid.model.rows[0]
+    win.catalog.set_rating(row.id, 4)
+    win.catalog.set_tags(row.id, ["famille", "ete"])
+    win.grid.refresh()
+    win.export_xmp_ui()
+    xmp = Path(str(p) + ".xmp")
+    assert xmp.exists()
+    # wipe the sidecar and import the XMP metadata back
+    sidecar.delete_sidecar(p)
+    win.catalog.set_rating(row.id, 0)
+    win.catalog.set_tags(row.id, [])
+    win.grid.refresh()
+    win.import_xmp_ui()
+    sc, _ = sidecar.read_sidecar(p)
+    assert sc.rating == 4
+    assert "famille" in sc.tags
+    win.close()
+    win.loader.wait()
+    win.thumb_loader.wait()

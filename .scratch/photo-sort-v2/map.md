@@ -78,13 +78,13 @@ Carte fermée le 2026-12-21 : les 14 tickets sont résolus, la frontière est vi
 
 ## Implémentation (post-clôture)
 
-Implémentée dans le commit `d8b3068`, complétée par `29455f1` (décodage QImage hors thread UI) et `26bf07e` (slots faibles inter-threads + arrêt des timers avant destruction) (« feat(v2): catalogue SQLite, grille virtualisée, culling, sidecar non destructif et interface française »).
+Implémentée dans le commit `d8b3068`, complétée par `29455f1` (décodage QImage hors thread UI), `26bf07e` (slots faibles inter-threads + arrêt des timers) et le commit XMP (export/import XMP depuis les Réglages, 53 tests, CI run `50888533475` success) (« feat(v2): catalogue SQLite, grille virtualisée, culling, sidecar non destructif et interface française »).
 
 ### Proof
 
 | Commande | Résultat |
 |---|---|
-| `QT_QPA_PLATFORM=offscreen pytest -q` | 52 passed |
+| `QT_QPA_PLATFORM=offscreen pytest -q` | 53 passed |
 | `python -c "import photo_sort, catalog, sidecar, i18n, theme, ui_common, ui_grid, ui_culling"` | imports OK |
 | Smoke offscreen (scan 6 photos, grille, culling, captures) | OK, captures `home.png`, `grid.png`, `culling.png` |
 | `git log --oneline -1` | `d8b3068` |
@@ -92,7 +92,6 @@ Implémentée dans le commit `d8b3068`, complétée par `29455f1` (décodage QIm
 
 ### Left open, on purpose
 
-- Export XMP (import/export) — non prioritaire, le sidecar JSON reste la source de vérité.
 - Support multi-dossiers / multi-disques, CLI headless, plugins — hors périmètre v2.
 - Animations et micro-interactions avancées — polish ultérieur.
 

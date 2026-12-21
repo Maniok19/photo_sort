@@ -55,7 +55,7 @@ _SWAP_AXES = {
 }
 
 
-def _pil_to_pixmap(im: Image.Image, box_w: int, box_h: int):
+def _pil_to_image(im: Image.Image, box_w: int, box_h: int):
     try:
         im = ImageOps.exif_transpose(im)
         im.thumbnail((box_w, box_h), Image.Resampling.LANCZOS)
@@ -72,13 +72,13 @@ def _pil_to_pixmap(im: Image.Image, box_w: int, box_h: int):
         q = QImage(raw, w, h, bpl, fmt).copy()
         if q.isNull():
             return None, None, "decode failed"
-        return QPixmap.fromImage(q), (w, h), ""
+        return q, (w, h), ""
     except Exception as exc:
         return None, None, str(exc)
 
 
-def load_pixmap_sync(path, box_w: int, box_h: int):
-    """Load a scaled, EXIF-oriented pixmap. Returns (pixmap, dims, error)."""
+def load_image_sync(path, box_w: int, box_h: int):
+    """Load a scaled, EXIF-oriented QImage (safe off the GUI thread)."""
     path = Path(path)
     if not path.exists():
         return None, None, "File not found"
@@ -90,7 +90,7 @@ def load_pixmap_sync(path, box_w: int, box_h: int):
             return None, None, "HEIC unsupported (pillow-heif missing)"
         try:
             with Image.open(path) as im:
-                return _pil_to_pixmap(im, box_w, box_h)
+                return _pil_to_image(im, box_w, box_h)
         except Exception as exc:
             return None, None, str(exc)
     if ext in (".png", ".webp"):
@@ -98,7 +98,7 @@ def load_pixmap_sync(path, box_w: int, box_h: int):
             with Image.open(path) as im:
                 orient = im.getexif().get(274, 1)
                 if orient not in (None, 1):
-                    return _pil_to_pixmap(im, box_w, box_h)
+                    return _pil_to_image(im, box_w, box_h)
         except Exception:
             pass
     reader = QImageReader(str(path))
@@ -117,7 +117,13 @@ def load_pixmap_sync(path, box_w: int, box_h: int):
     img = reader.read()
     if img.isNull():
         return None, None, reader.errorString() or "Failed to load"
-    return QPixmap.fromImage(img), (img.width(), img.height()), ""
+    return img, (img.width(), img.height()), ""
+
+
+def load_pixmap_sync(path, box_w: int, box_h: int):
+    """GUI-thread wrapper: load_image_sync + QPixmap conversion."""
+    img, dims, err = load_image_sync(path, box_w, box_h)
+    return (QPixmap.fromImage(img) if img is not None else None), dims, err
 
 
 class ImageLoader(QThread):
@@ -158,7 +164,7 @@ class ImageLoader(QThread):
                 pm, dims, err = cached
                 self.loaded.emit(gen, path, pm, dims, err)
                 continue
-            pm, dims, err = load_pixmap_sync(path, bw, bh)
+            pm, dims, err = load_image_sync(path, bw, bh)
             if pm is not None:
                 self._cache[key] = (pm, dims, err)
                 if len(self._cache) > self._max_cache:

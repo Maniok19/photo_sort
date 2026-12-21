@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from PyQt6.QtCore import QDateTime, QSettings, Qt, QThread, QTimer, pyqtSignal
-from PyQt6.QtGui import QFont, QKeySequence, QShortcut
+from PyQt6.QtGui import QFont, QImage, QKeySequence, QPixmap, QShortcut
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -643,6 +643,8 @@ class DupPage(QWidget):
     def _on_loaded(self, gen: int, path: str, pm, dims, err: str):
         if gen != self._gen or self._current is None:
             return
+        if isinstance(pm, QImage):
+            pm = QPixmap.fromImage(pm)
         left, right = self._current
         if path == str(left):
             self.left.set_result(pm, dims, err, left)

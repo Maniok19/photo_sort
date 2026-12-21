@@ -7,6 +7,7 @@ from PyQt6.QtCore import QPoint, QPointF, QRect, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
     QIcon,
+    QImage,
     QKeySequence,
     QPainter,
     QPen,
@@ -387,6 +388,8 @@ class CullingPage(QWidget):
             return
         if path != str(self._current.path):
             return
+        if isinstance(pm, QImage):
+            pm = QPixmap.fromImage(pm)
         if self.compare_btn.isChecked():
             self._compare_pixmaps[path] = pm
             self._maybe_finish_compare()

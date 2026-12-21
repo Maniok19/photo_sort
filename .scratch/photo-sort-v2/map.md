@@ -1,7 +1,8 @@
 ---
 Title: Carte — photo_sort v2 (catalogue, grille, culling, français)
 Label: wayfinder:map
-Status: open
+Status: closed
+Closed: 2026-12-21
 ---
 
 ## Destination
@@ -26,6 +27,13 @@ photo_sort v2 : application desktop française de tri de photos personnelles, av
 - [Recherche : format de sidecar non destructif (JSON vs XMP)](issues/02-recherche-sidecar.md) : sidecar JSON `photo.jpg.photo_sort.json` canonique ; XMP en import/export optionnel M6 ; écriture atomique + fsync ; migration `$` idempotente ; 10k lectures 0,2 s, écriture 0,78 s sans fsync.
 - [Recherche : catalogue SQLite local et cache de vignettes](issues/03-recherche-catalogue-sqlite.md) : schéma v1 (photos, notes, tags, sessions, history, trash, thumbnails) + migrations `user_version` ; scan incrémental 32–41 ms à 10k ; requêtes < 2 ms avec index composites ; vignettes 256 WebP q80 (~8,8 Ko) + 512 à la demande, LRU 512 Mo.
 - [Recherche : grille de vignettes virtualisée en PyQt6](issues/04-recherche-grille-qt.md) : `QListView` IconMode + `QAbstractListModel` + `QStyledItemDelegate`, tri/filtre Python, `QThreadPool(3)` + `QRunnable`, `QImageReader.setScaledSize` (6,5 ms/image), `uniformItemSizes` + `sizeHint` constant, squelette 23 tests dans le scratch.
+- [Modèle de données : catalogue + sidecar + identité photo](issues/06-modele-donnees.md) : identité `path + mtime_ns + size + inode` (fallback phash) ; sidecar JSON canonique, catalogue = index/cache ; migration `$` unique avec undo ; vignettes 256 WebP q80 + 512 à la demande, LRU 512 Mo.
+- [Grille de vignettes : filtres, tri, multi-sélection, actions par lot](issues/07-grille-vignettes.md) : grille adaptative 4–6 colonnes (160–220 px) ; tri date de prise décroissante ; filtres note/couleur/favori/date/format/dossier/doublons/non notées/tags ; multi-sélection + notation clavier ; actions lot noter/taguer/corbeille/export ; double-clic → culling.
+- [Mode culling plein écran : loupe, filmstrip, zoom/pan, comparaison, EXIF](issues/08-culling-plein-ecran.md) : image + filmstrip bas + panneau EXIF repliable à droite ; comparaison 2–4 avec zoom synchronisé ; raccourcis P/X/0–5/F/←→/Échap ; notation sidecar mise à jour en direct.
+- [Notation non destructive en sidecar et compatibilité préfixe `$`](issues/09-notation-sidecar.md) : JSON `.photo_sort.json` canonique ; champs note/couleur/tags/favori/date corrigée ; migration `$` au premier scan avec confirmation + undo ; écriture atomique ; corrompu non écrasé.
+- [Corbeille intégrée, undo global, historique et toasts](issues/10-corbeille-undo.md) : corbeille app `~/.cache/photo_sort/trash` (restaurer/vider/taille) ; undo global du dernier lot ; historique append-only ; toasts « Annuler ».
+- [Export : CSV, dossiers par note/date, préfixe `$`](issues/12-export.md) : CSV notes/tags/dates + dossiers par note/date + préfixe `$` optionnel ; copie par défaut, déplacement en option ; aperçu + confirmation ; XMP optionnel.
+- [Assistant de workflow, correction de dates EXIF et aperçu de normalisation enrichi](issues/13-workflow-normalisation.md) : assistant 6 étapes (Importer → Dédoublonner → Corriger dates → Normaliser → Classer → Exporter) ; correction de dates par photo/lot dans le sidecar ; aperçu enrichi (N, dates min/max, conflits, dossiers vidés, exclusion).
 
 ## Not yet specified
 
@@ -41,3 +49,29 @@ photo_sort v2 : application desktop française de tri de photos personnelles, av
 - Fonctionnalités IA (visages, tri sémantique).
 - Synchronisation cloud / mobile.
 - Changement de framework UI (rester PyQt6).
+
+## Clôture
+
+Carte fermée le 2026-12-21 : les 14 tickets sont résolus, la frontière est vide. La destination (décisions v2 tranchées) est atteinte ; **fermer n'est pas implémenter** — le code v2 reste à écrire.
+
+### Proof
+
+| Commande | Résultat |
+|---|---|
+| `ls .scratch/photo-sort-v2/issues/*.md \| wc -l` | 14 tickets |
+| `grep -L '^Status: resolved' .scratch/photo-sort-v2/issues/*.md \| wc -l` | 0 ticket non résolu |
+| `grep -h '^Status:' .scratch/photo-sort-v2/issues/*.md \| sort \| uniq -c` | 14 `Status: resolved` |
+| `grep -c '^- \[' .scratch/photo-sort-v2/map.md` | 14 décisions dans Decisions so far |
+
+### Left open, on purpose
+
+- **Support multi-dossiers / multi-disques** — gelé : hors périmètre v2, à rouvrir plus tard.
+- **CLI headless et plugins** — gelé : pas nécessaire pour le tri perso.
+- **Détail des animations et micro-interactions** — gelé : à affiner en polish (M5).
+- **Export XMP** — optionnel M6, non prioritaire.
+
+### Known defects, not fixed
+
+- Aucun code v2 n'existe encore : la v1 reste la version livrée jusqu'à l'implémentation.
+- Les décisions de design (tickets 05/11) et de tests (14) restent à mettre en œuvre.
+- Le squelette de grille (recherche 04) et les probes sidecar/catalogue vivent dans le scratch, pas dans le dépôt.

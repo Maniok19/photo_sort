@@ -194,6 +194,8 @@ STRINGS: dict[str, str] = {
     "export.run": "Exporter",
     "export.done": "Export terminé : {count} fichier(s)",
     "export.need_dest": "Choisissez un dossier de destination.",
+    "export.preview": "Aperçu des fichiers créés",
+    "export.preview_more": "… et {count} autre(s)",
     # Dates
     "dates.title": "Corriger les dates",
     "dates.photo": "Date de la photo",

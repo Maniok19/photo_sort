@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QListWidget,
     QMainWindow,
     QMessageBox,
     QProgressBar,
@@ -323,26 +324,30 @@ class TagDialog(QDialog):
 
 
 class ExportDialog(QDialog):
-    def __init__(self, count: int, parent=None):
+    def __init__(self, rows, parent=None):
         super().__init__(parent)
+        self.rows = list(rows)
         self.setWindowTitle(i18n.t("export.title"))
-        self.resize(520, 380)
+        self.resize(560, 460)
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel(i18n.t("grid.count", count=count)))
+        lay.addWidget(QLabel(i18n.t("grid.count", count=len(self.rows))))
         self.csv_radio = QRadioButton(i18n.t("export.csv"))
         self.folders_radio = QRadioButton(i18n.t("export.folders"))
         self.csv_radio.setChecked(True)
         group = QButtonGroup(self)
         group.addButton(self.csv_radio)
         group.addButton(self.folders_radio)
+        self.csv_radio.toggled.connect(self._update_preview)
         lay.addWidget(self.csv_radio)
         lay.addWidget(self.folders_radio)
         form = QFormLayout()
         self.by_combo = QComboBox()
         self.by_combo.addItem(i18n.t("export.by_rating"), "rating")
         self.by_combo.addItem(i18n.t("export.by_date"), "date")
+        self.by_combo.currentIndexChanged.connect(self._update_preview)
         form.addRow(i18n.t("common.sort"), self.by_combo)
         self.prefix_cb = QCheckBox(i18n.t("export.prefix"))
+        self.prefix_cb.toggled.connect(self._update_preview)
         form.addRow("", self.prefix_cb)
         self.move_cb = QCheckBox(i18n.t("export.move"))
         form.addRow("", self.move_cb)
@@ -354,6 +359,14 @@ class ExportDialog(QDialog):
         dest_row.addWidget(browse)
         form.addRow(i18n.t("export.dest"), dest_row)
         lay.addLayout(form)
+        self.preview_lbl = QLabel(i18n.t("export.preview"))
+        self.preview_lbl.setObjectName("muted")
+        lay.addWidget(self.preview_lbl)
+        self.preview_list = QListWidget()
+        self.preview_list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.preview_list.setMaximumHeight(140)
+        lay.addWidget(self.preview_list, 1)
+        self._update_preview()
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
@@ -361,6 +374,21 @@ class ExportDialog(QDialog):
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
         lay.addWidget(buttons)
+
+    def _update_preview(self, *_):
+        self.preview_list.clear()
+        if self.csv_radio.isChecked():
+            self.preview_list.addItem("photo_sort_export.csv")
+            return
+        by = self.by_combo.currentData() or "rating"
+        prefix = self.prefix_cb.isChecked()
+        names = []
+        for row in self.rows:
+            names.append(f"{ui_common.export_subfolder(row, by)}/{ui_common.export_name(row, prefix)}")
+        shown = names[:8]
+        self.preview_list.addItems(shown)
+        if len(names) > len(shown):
+            self.preview_list.addItem(i18n.t("export.preview_more", count=len(names) - len(shown)))
 
     def _browse(self):
         d = QFileDialog.getExistingDirectory(self, i18n.t("export.dest"))
@@ -1508,7 +1536,7 @@ class MainWindow(QMainWindow):
         rows = [r for r in rows if r is not None]
         if not rows:
             return
-        dialog = ExportDialog(len(rows), self)
+        dialog = ExportDialog(rows, self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         opts = dialog.options()

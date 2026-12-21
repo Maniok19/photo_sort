@@ -475,6 +475,18 @@ class MigrationWorker(QThread):
             self.error.emit(str(exc))
 
 
+def export_subfolder(row, by: str) -> str:
+    if by == "rating":
+        return f"{row.rating} etoiles" if row.rating else "non notees"
+    return (row.taken_at or "date inconnue")[:10]
+
+
+def export_name(row, prefix: bool) -> str:
+    if prefix and row.rating:
+        return "$" * row.rating + "_" + row.name
+    return row.name
+
+
 class ExportWorker(QThread):
     progress = pyqtSignal(int, int)
     done = pyqtSignal(int)
@@ -517,15 +529,10 @@ class ExportWorker(QThread):
             for row in self.rows:
                 if self.isInterruptionRequested():
                     break
-                if self.by == "rating":
-                    sub = f"{row.rating} etoiles" if row.rating else "non notees"
-                else:
-                    sub = (row.taken_at or "date inconnue")[:10]
+                sub = export_subfolder(row, self.by)
                 target_dir = self.dest / sub
                 target_dir.mkdir(parents=True, exist_ok=True)
-                name = row.name
-                if self.prefix and row.rating:
-                    name = "$" * row.rating + "_" + row.name
+                name = export_name(row, self.prefix)
                 target = target_dir / name
                 n = 2
                 while target.exists():

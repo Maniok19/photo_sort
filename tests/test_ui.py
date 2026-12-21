@@ -564,3 +564,26 @@ def test_mainwindow_xmp_export_and_import(qapp, tmp_path, monkeypatch):
     win.close()
     win.loader.wait()
     win.thumb_loader.wait()
+
+
+def test_export_dialog_preview(qapp, cat, tmp_path):
+    root = tmp_path / "photos"
+    make_jpeg(root / "a.jpg")
+    make_jpeg(root / "b.jpg")
+    cat.scan(root)
+    rows = cat.query(sort="name")
+    cat.set_rating(rows[0].id, 4)
+    rows = cat.query(sort="name")
+    dialog = ps.ExportDialog(rows)
+    assert dialog.preview_list.count() == 1
+    assert dialog.preview_list.item(0).text() == "photo_sort_export.csv"
+    dialog.folders_radio.setChecked(True)
+    assert dialog.preview_list.count() == 2
+    texts = [dialog.preview_list.item(i).text() for i in range(2)]
+    assert any(t.startswith("4 etoiles/") for t in texts)
+    assert any(t.startswith("non notees/") for t in texts)
+    dialog.prefix_cb.setChecked(True)
+    texts = [dialog.preview_list.item(i).text() for i in range(2)]
+    assert any(t.startswith("4 etoiles/$$$$_") for t in texts)
+    dialog.by_combo.setCurrentIndex(dialog.by_combo.findData("date"))
+    dialog.close()

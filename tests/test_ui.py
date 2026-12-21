@@ -206,6 +206,83 @@ def test_load_pixmap_heic(qapp, tmp_path):
     assert dims == (120, 80)
 
 
+# ── NormPage preview → apply → undo flow ────────────────────────────────────
+def test_norm_page_preview_apply_undo(qapp, monkeypatch, tmp_path):
+    make_jpeg(tmp_path / "sub" / "a.jpg", "2023:10:25 10:00:00")
+    make_jpeg(tmp_path / "sub" / "b.jpg", "2023:10:25 10:00:00")
+    monkeypatch.setattr(
+        ps.NormPreviewDialog, "exec", lambda self: ps.QDialog.DialogCode.Accepted
+    )
+    page = ps.NormPage(FakeMW(tmp_path, None))
+    page.start()
+    assert wait_until(
+        lambda: not page.is_busy() and (tmp_path / "2023_10_25_1.jpg").exists()
+    )
+    qapp.processEvents()
+    assert (tmp_path / "2023_10_25_2.jpg").exists()
+    assert (tmp_path / core.MANIFEST_NAME).exists()
+    assert "Successfully normalised 2" in page.res.text()
+
+    page.undo()
+    assert wait_until(
+        lambda: not page.is_busy() and (tmp_path / "sub" / "a.jpg").exists()
+    )
+    qapp.processEvents()
+    assert (tmp_path / "sub" / "b.jpg").exists()
+    assert not (tmp_path / "2023_10_25_1.jpg").exists()
+
+
+def test_norm_page_all_already_named_skips_dialog(qapp, monkeypatch, tmp_path):
+    make_jpeg(tmp_path / "2023_10_25_1.jpg", "2023:10:25 10:00:00")
+    called = {"dialog": False}
+
+    def fail_exec(self):
+        called["dialog"] = True
+        raise AssertionError("preview dialog should not open")
+
+    monkeypatch.setattr(ps.NormPreviewDialog, "exec", fail_exec)
+    page = ps.NormPage(FakeMW(tmp_path, None))
+    page.start()
+    assert wait_until(lambda: not page.is_busy() and page.res.text())
+    qapp.processEvents()
+    assert called["dialog"] is False
+    assert "Nothing to change" in page.res.text()
+
+
+# ── Busy guard and clean close ──────────────────────────────────────────────
+def test_switch_blocked_while_busy(qapp, monkeypatch, tmp_path):
+    from PyQt6.QtCore import QSettings
+
+    QSettings("photo_sort", "photo_sort").setValue("last_folder", "")
+    win = ps.MainWindow()
+    win._set_folder(str(tmp_path))
+    warnings = []
+    monkeypatch.setattr(
+        ps.QMessageBox, "warning",
+        lambda *a, **k: warnings.append(a[2] if len(a) > 2 else ""),
+    )
+    win._is_busy = lambda: True
+    win._switch(1)
+    assert warnings and "processing" in warnings[0].lower()
+    assert win.stack.currentIndex() == 0
+    win.close()
+    win.loader.wait()
+
+
+def test_close_waits_for_running_worker(qapp, tmp_path):
+    from PyQt6.QtCore import QSettings
+
+    QSettings("photo_sort", "photo_sort").setValue("last_folder", "")
+    for i in range(12):
+        make_jpeg(tmp_path / f"p{i}.jpg", size=(200, 200), color=(i * 20, 0, 0))
+    win = ps.MainWindow()
+    win._set_folder(str(tmp_path))
+    win._switch(1)
+    win.close()
+    assert win.dup.w is None or not win.dup.w.isRunning()
+    win.loader.wait()
+
+
 # ── C8: changing folder resets pages ────────────────────────────────────────
 def test_set_folder_resets_pages(qapp, tmp_path, monkeypatch):
     from PyQt6.QtCore import QSettings

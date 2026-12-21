@@ -52,6 +52,6 @@
 ## 8. Packaging et documentation (M9, M10)
 
 1. `pip install -e ".[dev,heic]"` fonctionne sur Python ≥ 3.10.
-2. `QT_QPA_PLATFORM=offscreen pytest -q` passe (21 tests).
+2. `QT_QPA_PLATFORM=offscreen pytest -q` passe (25 tests).
 3. Le README décrit l'installation, les raccourcis, le trash, le manifeste, le cache, les limites et la licence MIT.
 4. Les erreurs vont dans `~/.cache/photo_sort/photo_sort.log` et la console (plus de `print`).

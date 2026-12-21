@@ -75,3 +75,27 @@ Carte fermée le 2026-12-21 : les 14 tickets sont résolus, la frontière est vi
 - Aucun code v2 n'existe encore : la v1 reste la version livrée jusqu'à l'implémentation.
 - Les décisions de design (tickets 05/11) et de tests (14) restent à mettre en œuvre.
 - Le squelette de grille (recherche 04) et les probes sidecar/catalogue vivent dans le scratch, pas dans le dépôt.
+
+## Implémentation (post-clôture)
+
+Implémentée dans le commit `d8b3068` (« feat(v2): catalogue SQLite, grille virtualisée, culling, sidecar non destructif et interface française »).
+
+### Proof
+
+| Commande | Résultat |
+|---|---|
+| `QT_QPA_PLATFORM=offscreen pytest -q` | 52 passed |
+| `python -c "import photo_sort, catalog, sidecar, i18n, theme, ui_common, ui_grid, ui_culling"` | imports OK |
+| Smoke offscreen (scan 6 photos, grille, culling, captures) | OK, captures `home.png`, `grid.png`, `culling.png` |
+| `git log --oneline -1` | `d8b3068` |
+
+### Left open, on purpose
+
+- Export XMP (import/export) — non prioritaire, le sidecar JSON reste la source de vérité.
+- Support multi-dossiers / multi-disques, CLI headless, plugins — hors périmètre v2.
+- Animations et micro-interactions avancées — polish ultérieur.
+
+### Known defects, not fixed
+
+- Le dialogue d'export ne propose pas d'aperçu avant confirmation.
+- La migration `$` ne couvre pas les notations présentes dans un sidecar XMP externe.
